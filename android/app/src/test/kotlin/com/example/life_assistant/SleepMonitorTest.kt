@@ -104,6 +104,21 @@ class SleepMonitorTest {
         assertNotNull(shadowOf(app).nextStartedService)
     }
 
+    @Test fun restoringAfterBootHonorsBackgroundAccessWhenExactAlarmsAreUnavailable() {
+        ShadowAlarmManager.setCanScheduleExactAlarms(false)
+        monitor.configure(true)
+        assertNotNull(shadowOf(app).nextStartedService)
+        val restored = SleepMonitor(app) { now }
+        restored.reconcile(restoring = true)
+        assertNotNull(shadowOf(app).nextStartedService)
+        shadowOf(app).denyPermissions(monitor.backgroundPermission)
+        restored.reconcile(restoring = true)
+        assertNull(shadowOf(app).nextStartedService)
+        assertNotNull(restored.status()["error"])
+        restored.resume()
+        assertNotNull(shadowOf(app).nextStartedService)
+    }
+
     @Test fun missingExactAlarmFallsBackAndPermissionRevocationStillAllowsStop() {
         ShadowAlarmManager.setCanScheduleExactAlarms(false)
         monitor.configure(true, SleepWindow(1300, 600))

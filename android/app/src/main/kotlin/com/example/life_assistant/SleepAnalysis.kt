@@ -11,6 +11,9 @@ internal class SleepAnalysis(context: Context) {
     private val assets = context.applicationContext.assets
     private val wake by lazy { SleepForest.load(assets, "wake", listOf("wake", "sleep")) }
 
+    private val stageNames = listOf("wake", "light", "deep", "rem")
+    private val staging by lazy { SleepForest.load(assets, "stages", stageNames) }
+
     fun analyze(
         epochs: List<SleepEpoch>,
         history: List<Map<String, Any?>>
@@ -19,6 +22,7 @@ internal class SleepAnalysis(context: Context) {
         val stages = MutableList(epochs.size) { "unknown" }
         val confidence = MutableList<Double?>(epochs.size) { null }
         val binary = wake
+        val details = binary?.let { staging }
         if (binary != null) {
             for (i in epochs.indices) {
                 val features = input.at(i) ?: continue
@@ -29,12 +33,21 @@ internal class SleepAnalysis(context: Context) {
                 } else {
                     stages[i] = "sleep"
                     confidence[i] = votes[1]
+                    // A weak or conflicting stage estimate never changes the sleep/wake decision.
+                    val scores = details?.predict(features) ?: continue
+                    val index = sleepStageIndex(scores) ?: continue
+                    stages[i] = stageNames[index]
+                    confidence[i] = scores[index]
                 }
             }
         }
         val summary = summarizeSleep(epochs, stages)
         return summary + mapOf(
-            "model" to (binary?.version ?: "unavailable"),
+            "model" to when {
+                binary == null -> "unavailable"
+                details == null -> binary.version
+                else -> binary.version + "+" + details.version
+            },
             "stages" to stages, "confidence" to confidence, "recovery" to null
         )
     }
@@ -58,6 +71,11 @@ internal class SleepAnalysis(context: Context) {
         }
         return summarizeSleep(epochs, stages)["sleepSeconds"] as Int >= MIN_NIGHT_SECONDS
     }
+}
+
+internal fun sleepStageIndex(scores: DoubleArray): Int? {
+    val best = scores.indices.maxBy { scores[it] }
+    return best.takeIf { it != 0 && scores[it] >= .4 }
 }
 
 private const val MORNING_EPOCHS = 60

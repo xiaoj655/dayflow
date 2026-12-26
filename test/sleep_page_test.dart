@@ -1,3 +1,4 @@
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:life_assistant/pages/sleep_page.dart';
@@ -91,6 +92,22 @@ void main() {
     final messenger = tester.binding.defaultBinaryMessenger;
     final start = DateTime.utc(2026, 11, 8, 15, 50).millisecondsSinceEpoch;
     messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'detail') {
+        expect(call.arguments, {'id': 'first'});
+        return {
+          'epochStart': start - 60 * 60000,
+          'stages': [
+            ...List.filled(120, 'wake'),
+            ...List.filled(160, 'deep'),
+            ...List.filled(420, 'light'),
+            ...List.filled(240, 'rem'),
+            ...List.filled(80, 'wake'),
+            ...List.filled(40, 'unknown'),
+            ...List.filled(20, 'sleep'),
+            ...List.filled(60, 'wake'),
+          ],
+        };
+      }
       if (call.method == 'history') {
         return [
           {
@@ -117,6 +134,17 @@ void main() {
     expect(find.text('23:50 – 07:50'), findsOneWidget);
     expect(find.text('夜醒 40分'), findsOneWidget);
     expect(find.text('未知 20分'), findsOneWidget);
+    await reveal(tester, find.text('睡眠分期 · 实验'));
+    await tester.tap(find.text('睡眠分期 · 实验'));
+    await tester.pumpAndSettle();
+    expect(find.text('40分'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('sleep-timeline')));
+    await tester.pumpAndSettle();
+    expect(find.text('03:50 · 浅睡'), findsOneWidget);
+    await reveal(tester, find.text('1时20分'));
+    await reveal(tester, find.text('10分'));
+    Navigator.pop(tester.element(find.text('10分')));
+    await tester.pumpAndSettle();
     await reveal(tester, find.text('睡眠记录'));
     await tester.tap(find.text('睡眠记录'));
     await tester.pumpAndSettle();

@@ -52,14 +52,27 @@ void main() {
       final nights = <Map<String, dynamic>>[];
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
         sleepChannel,
-        (call) async => call.method == 'history'
-            ? nights
-            : {
-                'enabled': true,
-                'startMinutes': 1380,
-                'endMinutes': 720,
-                'running': false,
-              },
+        (call) async => switch (call.method) {
+          'history' => nights,
+          'detail' => {
+            'epochStart': nights.first['sleepStart'],
+            'stages': [
+              for (var cycle = 0; cycle < 4; cycle++) ...[
+                ...List.filled(50, 'light'),
+                ...List.filled(64 - cycle * 12, 'deep'),
+                ...List.filled(68, 'light'),
+                ...List.filled(8, 'wake'),
+                ...List.filled(40 + cycle * 12, 'rem'),
+              ],
+            ],
+          },
+          _ => {
+            'enabled': true,
+            'startMinutes': 1380,
+            'endMinutes': 720,
+            'running': false,
+          },
+        },
       );
       addTearDown(
         () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -206,6 +219,14 @@ void main() {
         });
         await open(const SleepPage());
         await capture('sleep-night');
+        final stages = find.text('睡眠分期 · 实验');
+        await Scrollable.ensureVisible(tester.element(stages), alignment: .5);
+        await tester.pumpAndSettle();
+        await tester.tap(stages);
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('sleep-timeline')), findsOneWidget);
+        await capture('sleep-stages');
+        await back();
         await back();
         await controller.selectSpace('work');
         await capture('work-tasks');

@@ -148,7 +148,9 @@ def sleep_sessions(cursor, day):
         windows = {row['id']: {} for row in sessions}
         cursor.execute('''SELECT e.session_id, e.stage, COUNT(*) AS windows_count
             FROM la_sleep_epochs e JOIN la_sleep_sessions s ON s.id=e.session_id
-            WHERE s.wake_date=%s GROUP BY e.session_id, e.stage''', (day,))
+            WHERE s.wake_date=%s AND e.start_ms>=UNIX_TIMESTAMP(s.sleep_start)*1000
+              AND e.start_ms<UNIX_TIMESTAMP(s.wake_at)*1000
+            GROUP BY e.session_id, e.stage''', (day,))
         for row in cursor.fetchall():
             windows[row['session_id']][row['stage']] = row['windows_count']
         for session in sessions:

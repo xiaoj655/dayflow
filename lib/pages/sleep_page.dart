@@ -8,6 +8,8 @@ import '../models/task.dart' show chinaNow, dayKey;
 import '../widgets/wear_controls.dart';
 import 'app_pages.dart';
 
+part 'sleep_stages.dart';
+
 const _sleep = MethodChannel('life_assistant/sleep');
 
 String _clock(int minute) =>
@@ -144,6 +146,17 @@ class _SleepPageState extends State<SleepPage> with WidgetsBindingObserver {
         else ...[
           _Caption('${night.date} · 睡眠'),
           _NightSummary(night),
+          if (night.onset != null && night.wake != null)
+            OutlinedButton(
+              onPressed: () async {
+                await Navigator.push<void>(
+                  context,
+                  appRoute<void>(context, builder: (_) => _StagesPage(night)),
+                );
+                if (mounted) await _refresh();
+              },
+              child: const Text('睡眠分期 · 实验'),
+            ),
           if (_nights.length > 1)
             TextButton(
               onPressed: () async {

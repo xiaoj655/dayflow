@@ -95,7 +95,7 @@ internal class SleepMonitor(context: Context, private val clock: () -> Long = Sy
     fun resume() {
         if (enabled && SleepMonitorService.current == null) reconcile(visible = true)
         // Do not start a worker when sleep monitoring has never been configured.
-        if (prefs.contains("enabled") && !SleepMonitorService.monitoring) {
+        if (configured() && !SleepMonitorService.monitoring) {
             SleepWorker.io.post { SleepUploadJob.enqueueIfNeeded(app) }
         }
     }
@@ -117,7 +117,7 @@ internal class SleepMonitor(context: Context, private val clock: () -> Long = Sy
     }
 
     /** Re-evaluate the current window, including on delayed alarms and clock changes. */
-    fun reconcile(visible: Boolean = false) {
+    fun reconcile(visible: Boolean = false, restoring: Boolean = false) {
         val now = clock()
         val bounds = window.bounds(now)
         val active = enabled && now < bounds.end && prefs.getLong("completedStart", -1L) != bounds.start
@@ -137,7 +137,9 @@ internal class SleepMonitor(context: Context, private val clock: () -> Long = Sy
         }
         if (!active) finalizeInterrupted(now)
         if (!active && !resident) return
-        if (resident && !visible) {
+        // Boot and app replacement allow a foreground-service start when background
+        // health permission is present, even on a watch without exact alarms.
+        if (resident && !visible && !(restoring && background)) {
             error("请打开 Dayflow 恢复常驻监测")
             return
         }
@@ -147,6 +149,9 @@ internal class SleepMonitor(context: Context, private val clock: () -> Long = Sy
             backgroundFailed()
         }
     }
+
+    fun hasInterruptedSession() = prefs.contains("deadline") && SleepMonitorService.current == null
+    fun configured() = prefs.contains("enabled")
 
     /** A process death must not turn a missing tail into extra sleep. */
     private fun finalizeInterrupted(now: Long) {
@@ -196,6 +201,8 @@ internal class SleepMonitor(context: Context, private val clock: () -> Long = Sy
 class SleepMonitorReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val monitor = SleepMonitor(context)
+        val restoring = intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED
+        val recovering = monitor.hasInterruptedSession()
         when (intent.action) {
             "DISABLE" -> monitor.configure(false)
             "CLEANUP" -> {
@@ -205,10 +212,21 @@ class SleepMonitorReceiver : BroadcastReceiver() {
                     catch (_: Exception) { monitor.scheduleCleanup() }
                     finally { pending.finish() }
                 }
+                return
             }
             else -> {
-                monitor.reconcile()
+                monitor.reconcile(restoring = restoring)
                 if (intent.action != "BOUNDARY") monitor.scheduleCleanup()
+            }
+        }
+        if (recovering || (restoring && monitor.configured())) {
+            // Keep the receiver's process alive until queued interrupted-session
+            // finalization completes. Recheck a possible crash between commit and enqueue.
+            val pending = goAsync()
+            val app = context.applicationContext
+            SleepWorker.io.post {
+                try { if (restoring) SleepUploadJob.enqueueIfNeeded(app) }
+                finally { pending?.finish() }
             }
         }
     }

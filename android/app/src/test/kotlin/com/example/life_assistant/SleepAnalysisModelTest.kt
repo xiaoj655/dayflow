@@ -20,6 +20,18 @@ class SleepAnalysisModelTest {
         assertArrayEquals(doubleArrayOf(.26320766, .73679234), forest.predict(sample), 1e-6)
     }
 
+    @Test fun stageForestMatchesPythonAndAbstainsWhenConfidenceIsLow() {
+        val labels = listOf("wake", "light", "deep", "rem")
+        val forest = checkNotNull(SleepForest.load(context.assets, "stages", labels))
+        val sample = floatArrayOf(.003f, .02f, 1.25f, -2f, .003f, .005f, .006f, -2.5f, 1.7f, 2.8f)
+        val votes = forest.predict(sample)
+        assertArrayEquals(doubleArrayOf(.16026108, .44088852, .0448691, .35398129), votes, 1e-6)
+        assertEquals(1, sleepStageIndex(votes))
+        assertEquals(3, sleepStageIndex(doubleArrayOf(.2, .2, .2, .4)))
+        assertNull(sleepStageIndex(doubleArrayOf(.25, .35, .15, .25)))
+        assertNull(sleepStageIndex(doubleArrayOf(.60, .15, .15, .10)))
+    }
+
     @Test fun offlineInferenceStopsOnlyWithSustainedObservedMorningWake() {
         val analysis = SleepAnalysis(context)
         val start = Instant.parse("2026-01-01T19:00:00Z").toEpochMilli()
@@ -30,6 +42,7 @@ class SleepAnalysisModelTest {
         val now = start + epochs.size * EPOCH_MS
         val result = analysis.analyze(epochs, emptyList())
         assertEquals(true, result["valid"])
+        assertEquals("deep", (result["stages"] as List<*>)[200])
         assertEquals("wake", (result["stages"] as List<*>).last())
         assertEquals(epochs.size, (result["confidence"] as List<*>).size)
         assertTrue(analysis.shouldStop(epochs, now))

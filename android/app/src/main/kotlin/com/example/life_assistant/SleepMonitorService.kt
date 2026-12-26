@@ -70,6 +70,7 @@ class SleepMonitorService : Service(), SensorEventListener {
     private val sensors by lazy { SleepSensors(this) }
     private val io get() = SleepWorker.io
     private var revision = 0
+    private var promoted = false
     private var requested: SleepWindow.Bounds? = null
     // Only the worker touches these fields and the registered sensors.
     private var session: SleepWindow.Bounds? = null
@@ -92,7 +93,8 @@ class SleepMonitorService : Service(), SensorEventListener {
         val channel = NotificationChannel("sleep_monitor", "睡眠监测", NotificationManager.IMPORTANCE_LOW)
         channel.setSound(null, null)
         channel.enableVibration(false)
-        getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+        val notifications = getSystemService(NotificationManager::class.java)
+        if (!promoted) notifications.createNotificationChannel(channel)
         val open = PendingIntent.getActivity(this, 91, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val disable = PendingIntent.getBroadcast(this, 91,
             Intent(this, SleepMonitorReceiver::class.java).setAction("DISABLE"), PendingIntent.FLAG_IMMUTABLE)
@@ -101,9 +103,14 @@ class SleepMonitorService : Service(), SensorEventListener {
             .setContentText(if (active) "正在采集夜间数据" else "等待监测时段 · 传感器已停止")
             .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true).setLocalOnly(true)
             .addAction(Notification.Action.Builder(null, "关闭监测", disable).build()).build()
-        if (Build.VERSION.SDK_INT >= 34) {
+        if (promoted) {
+            // A resident service already holds its foreground grant. Refresh its
+            // notification without promoting from the background a second time.
+            notifications.notify(91, notification)
+        } else if (Build.VERSION.SDK_INT >= 34) {
             startForeground(91, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH)
         } else startForeground(91, notification)
+        promoted = true
     }
 
     internal fun update(bounds: SleepWindow.Bounds?, resident: Boolean) {
@@ -133,6 +140,7 @@ class SleepMonitorService : Service(), SensorEventListener {
             close(reason)
             SleepWorker.main.post {
                 if (expected == revision) {
+                    promoted = false
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
                 }

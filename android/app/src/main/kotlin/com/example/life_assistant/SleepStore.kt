@@ -26,7 +26,7 @@ class SleepStore(
     private companion object {
         const val DAY_MS = 86_400_000L
         // Increment when shipping a new model or changing recovery calculations.
-        const val ANALYSIS_VERSION = 1
+        const val ANALYSIS_VERSION = 2
         // The channel and the service use distinct SleepStore instances in the same process.
         val sessions = mutableMapOf<File, Session>()
     }
