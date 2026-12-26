@@ -24,6 +24,9 @@ class MySqlTaskRepository implements TaskRepository {
         as Map<String, dynamic>,
   );
 
+  Future<void> transaction(Future<void> Function(MySQLConnection) action) =>
+      _connection((db) => db.transactional(action));
+
   Future<T> _connection<T>(Future<T> Function(MySQLConnection) action) {
     final result = Completer<T>();
     _tail = _tail

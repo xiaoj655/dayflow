@@ -94,6 +94,10 @@ internal class SleepMonitor(context: Context, private val clock: () -> Long = Sy
 
     fun resume() {
         if (enabled && SleepMonitorService.current == null) reconcile(visible = true)
+        // Do not start a worker when sleep monitoring has never been configured.
+        if (prefs.contains("enabled") && !SleepMonitorService.monitoring) {
+            SleepWorker.io.post { SleepUploadJob.enqueueIfNeeded(app) }
+        }
     }
 
     private fun alarm(action: String) = PendingIntent.getBroadcast(app, 91,
@@ -146,14 +150,27 @@ internal class SleepMonitor(context: Context, private val clock: () -> Long = Sy
 
     /** A process death must not turn a missing tail into extra sleep. */
     private fun finalizeInterrupted(now: Long) {
+        val previous = prefs.getLong("deadline", 0L)
+        if (previous == 0L) return
+        SleepWorker.io.post {
+            if (prefs.getLong("deadline", 0L) == previous) {
+                runCatching { finishInterrupted(now) }.onFailure { error("睡眠记录恢复失败") }
+            }
+        }
+    }
+
+    // Called on the sensor worker before replacing the old deadline. Two successive
+    // nights may start less than 24 h apart after a missed end alarm or a reboot.
+    fun expirePreviousWindow(bounds: SleepWindow.Bounds) {
+        if (prefs.getLong("deadline", 0L) != bounds.end) finishInterrupted(clock())
+    }
+
+    private fun finishInterrupted(now: Long) {
         val deadline = prefs.getLong("deadline", 0L)
         if (deadline == 0L) return
-        SleepWorker.io.post {
-            runCatching {
-                SleepStore(app).finish(minOf(deadline, now), -1, "interrupted")
-                prefs.edit().remove("deadline").apply()
-            }.onFailure { error("睡眠记录恢复失败") }
-        }
+        SleepStore(app).finish(minOf(deadline, now), -1, "interrupted")
+        clearDeadline()
+        SleepUploadJob.enqueueIfNeeded(app)
     }
 
     fun setDeadline(deadline: Long) {

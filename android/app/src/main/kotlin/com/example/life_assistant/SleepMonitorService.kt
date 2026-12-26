@@ -62,6 +62,7 @@ class SleepMonitorService : Service(), SensorEventListener {
         // service at a window boundary without attempting another background service start.
         internal var current: SleepMonitorService? = null
             private set
+        internal val monitoring get() = current?.let { it.requested != null || it.collecting } == true
     }
 
     private val monitor by lazy { SleepMonitor(this) }
@@ -149,6 +150,7 @@ class SleepMonitorService : Service(), SensorEventListener {
                 SleepWorker.main.post { monitor.reconcile() }
                 return
             }
+            monitor.expirePreviousWindow(bounds)
             session = bounds
             monitor.setDeadline(bounds.end)
             store.start(now, battery())
@@ -169,6 +171,7 @@ class SleepMonitorService : Service(), SensorEventListener {
             sensors.unregister(this)
             store.finish(minOf(System.currentTimeMillis(), window.end), battery(), reason)
             monitor.clearDeadline()
+            SleepUploadJob.enqueueIfNeeded(applicationContext)
         } catch (_: Exception) { monitor.error("睡眠记录未能完整保存") }
     }
 

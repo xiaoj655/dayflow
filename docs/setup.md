@@ -100,13 +100,17 @@ skills/dayflow/.venv/bin/python skills/dayflow/scripts/tasks.py list
 
 ## 5. 已有数据库升级
 
-先备份自己的数据库，再以具备 `ALTER` 权限的账户配置 skill，执行：
+先备份自己的数据库，再以具备 `ALTER` 和 `CREATE` 权限的账户配置 skill，执行：
 
 ```bash
 skills/dayflow/.venv/bin/python scripts/migrate_database.py
 ```
 
-只添加缺失的任务详情、空间、工作池及任务步骤字段，不覆盖历史记录。任务步骤升级对应 `006_task_steps.sql`：模板和任务快照保存可选步骤定义，任务快照独立保存勾选进度；发布新客户端前先完成迁移。对应 SQL 位于 `database/migrations/`；结构源为 `database/schema.sql`，skill 的 `references/schema.sql` 应与它一致。
+脚本补齐任务字段并执行 `007_sleep.sql`，幂等创建睡眠记录、30 秒特征与恢复结果三张表，不覆盖历史记录。若已经完成任务步骤迁移，也可单独导入 `database/migrations/007_sleep.sql`。升级后切回运行账户。结构源为 `database/schema.sql`，skill 的 `references/schema.sql` 应与它一致。
+
+在手表的生活列表打开「睡眠」，选择监测时间，首次开启时允许通知和心率权限。Android 13–15 使用身体传感器权限，Android 16 起申请读取心率。若无法授予后台权限，需要保留静默前台服务。重启后按手表的权限限制，可能需要先打开一次 Dayflow。系统停止进程或禁止后台运行时可能造成缺测。
+
+系统仅在有网络且未采集时启动睡眠上传任务。待同步特征保留到成功确认，上传失败后按系统退避策略重试。开启明文配置会使睡眠指标与任务数据一样在网络中明文传输。建议使用带指纹校验的 TLS。原始样本不会上传。
 
 安排日期固定按 `Asia/Shanghai`，数据库时间戳用 UTC；目前没有时区设置。
 

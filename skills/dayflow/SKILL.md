@@ -1,11 +1,11 @@
 ---
 name: dayflow
-description: 管理用户 Dayflow 手表和手机共享的每日任务、固定习惯、任务教程及专注记录；直接操作其 MySQL 数据库。
+description: 管理 Dayflow 每日任务、固定习惯和任务教程，查询专注与睡眠记录。直接操作用户自托管的 MySQL 数据库。
 ---
 
 # Dayflow
 
-使用本技能安排每日事项、创建或调整重复习惯、补充执行方法或技巧教程、查询完成情况和专注记录。手表与手机直连同一数据库，不经过后端 API。
+使用本技能安排每日事项、创建或调整重复习惯、补充执行方法或技巧教程、查询完成情况、专注和睡眠记录。手表与手机直连同一数据库，不经过后端 API。
 
 ## 连接与运行
 
@@ -26,9 +26,16 @@ python "${HERMES_SKILL_DIR}/scripts/tasks.py" step --id 'TEMPLATE_UUID:2026-10-2
 python "${HERMES_SKILL_DIR}/scripts/tasks.py" carry --id 'TEMPLATE_UUID:2026-10-24'
 python "${HERMES_SKILL_DIR}/scripts/tasks.py" archive --id TEMPLATE_UUID
 python "${HERMES_SKILL_DIR}/scripts/tasks.py" history --limit 30
+python "${HERMES_SKILL_DIR}/scripts/tasks.py" sleep --date 2026-10-24
 ```
 
 `init` 用于准备或升级数据库；创建缺失的表，并幂等补充任务详情、跨日来源、空间、工作池与任务步骤字段，不清空数据、不改写历史快照。现有表结构见 [references/schema.sql](references/schema.sql)。
+
+## 睡眠记录
+
+`sleep --date YYYY-MM-DD` 只读查询上海时间当天醒来的全部监测记录。未识别到醒来时按监测结束日归档。返回时间含上海时区偏移。空列表表示库中尚无该日记录，手表离线时可能尚未同步。
+
+区分监测起止与估计入睡、醒来时间。报告时优先说明 `valid`、加速度与心率覆盖率及停止原因。无效记录仅供排查，不能用监测时长代替睡眠时长。`stage_windows` 按估计状态统计 30 秒窗口个数，`unknown` 表示无法判定，`sleep` 表示睡眠但未细分阶段。不要把缺失当清醒、推测缺失的分期、伪造记录或作医学诊断。
 
 ## 任务格式
 

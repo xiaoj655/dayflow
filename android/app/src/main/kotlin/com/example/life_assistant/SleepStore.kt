@@ -7,7 +7,9 @@ import android.os.SystemClock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.time.Instant
 import java.util.UUID
+import java.util.zip.GZIPInputStream
 
 /** Shared by the sensor thread and the Flutter channel. Only the sensor service writes samples. */
 class SleepStore(
@@ -18,9 +20,13 @@ class SleepStore(
     private val root = File(context.noBackupFilesDir, "sleep")
     private val dbFile = File(root, "nights.db")
     private fun rawFile(id: String) = File(root, "$id.raw")
+    private val app = context.applicationContext
+    private val analysis by lazy { SleepAnalysis(app) }
 
     private companion object {
         const val DAY_MS = 86_400_000L
+        // Increment when shipping a new model or changing recovery calculations.
+        const val ANALYSIS_VERSION = 1
         // The channel and the service use distinct SleepStore instances in the same process.
         val sessions = mutableMapOf<File, Session>()
     }
@@ -34,6 +40,7 @@ class SleepStore(
         val anchorNs: Long,
     ) {
         val samples = SleepStoreEpochs(started)
+        var nextCheck = started + 120 * 60_000L
 
         fun summary(end: Long, epochs: List<SleepEpoch>, level: Int? = null, reason: String? = null) =
             mapOf("id" to id, "startedAt" to started, "epochStart" to started,
@@ -44,12 +51,22 @@ class SleepStore(
     private fun <T> database(block: SQLiteDatabase.() -> T): T {
         root.mkdirs()
         return SQLiteDatabase.openOrCreateDatabase(dbFile, null).use { db ->
-            db.execSQL("""CREATE TABLE IF NOT EXISTS nights (
-                id TEXT PRIMARY KEY, started INTEGER NOT NULL, ended INTEGER,
-                battery INTEGER NOT NULL, summary TEXT, epochs BLOB,
-                analysis_version INTEGER NOT NULL DEFAULT 0, synced INTEGER NOT NULL DEFAULT 0,
-                mismatch INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 0
-            )""")
+            if (db.version == 0) {
+                db.beginTransaction()
+                try {
+                    db.execSQL("""CREATE TABLE IF NOT EXISTS nights (
+                        id TEXT PRIMARY KEY, started INTEGER NOT NULL, ended INTEGER,
+                        battery INTEGER NOT NULL, summary TEXT, epochs BLOB,
+                        analysis_version INTEGER NOT NULL DEFAULT 0, synced INTEGER NOT NULL DEFAULT 0,
+                        mismatch INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 0
+                    )""")
+                    // Version 1.10 persisted diagnostics and epochs. Store large per-epoch
+                    // predictions separately so loading 60 summaries stays inexpensive.
+                    db.execSQL("ALTER TABLE nights ADD COLUMN detail TEXT")
+                    db.version = 1
+                    db.setTransactionSuccessful()
+                } finally { db.endTransaction() }
+            }
             db.block()
         }
     }
@@ -110,6 +127,7 @@ class SleepStore(
                 arrayOf<Any>(end, JSONObject(summary).toString(), features, session.id))
         }
         sessions.remove(root)
+        database { analyzePending() }
     }
 
     fun status(): Map<String, Any?> = synchronized(sessions) {
@@ -141,11 +159,110 @@ class SleepStore(
     }
 
     private fun decode(json: JSONObject): Map<String, Any?> = json.keys().asSequence().associateWith {
-        json.get(it).takeUnless { value -> value == JSONObject.NULL }
+        decodeValue(json.opt(it))
     }
 
-    fun shouldStop(nowMs: Long) = false
-    fun history(): List<Map<String, Any?>> = emptyList()
-    fun pending(): Map<String, Any?>? = null
-    fun ack(id: String) = Unit
+    // Platform channels accept Java primitives, lists and maps, but no org.json containers.
+    private fun decodeValue(value: Any?): Any? = when (value) {
+        JSONObject.NULL -> null
+        is JSONObject -> decode(value)
+        is JSONArray -> List(value.length()) { decodeValue(value.opt(it)) }
+        else -> value
+    }
+
+    private fun readEpochs(blob: ByteArray): List<SleepEpoch> {
+        val rows = JSONArray(GZIPInputStream(blob.inputStream()).bufferedReader().use { it.readText() })
+        fun JSONObject.number(name: String) = optDouble(name).takeIf { it.isFinite() }
+        return List(rows.length()) { index ->
+            val row = rows.getJSONObject(index)
+            SleepEpoch(row.getLong("startMs"), row.number("accMean"), row.number("accStd"),
+                row.number("accMax"), row.number("hr"), row.number("hrStd"), row.opt("worn") as? Boolean,
+                row.getInt("accCount"), row.getInt("hrCount"))
+        }
+    }
+
+    fun shouldStop(nowMs: Long): Boolean = synchronized(sessions) {
+        val current = sessions[root] ?: return@synchronized false
+        if (nowMs < current.nextCheck) return@synchronized false
+        current.nextCheck = nowMs + 5 * 60_000L
+        val time = Instant.ofEpochMilli(nowMs).atZone(sleepZone)
+        if (time.hour * 60 + time.minute < 390) return@synchronized false
+        analysis.shouldStop(current.samples.epochs(nowMs), nowMs)
+    }
+
+    private fun SQLiteDatabase.recent(): List<Map<String, Any?>> = rawQuery(
+        "SELECT summary FROM nights WHERE ended IS NOT NULL AND analysis_version=? ORDER BY started DESC LIMIT 60",
+        arrayOf(ANALYSIS_VERSION.toString())
+    ).use { cursor ->
+        buildList { while (cursor.moveToNext()) add(decode(JSONObject(cursor.getString(0)))) }
+    }
+
+    /** Reprocess retained features after an upgrade, oldest first, without requiring the raw files. */
+    private fun SQLiteDatabase.analyzePending() {
+        val ids = rawQuery(
+            "SELECT id FROM nights WHERE ended IS NOT NULL AND analysis_version<? ORDER BY started",
+            arrayOf(ANALYSIS_VERSION.toString())
+        ).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getString(0)) } }
+        if (ids.isEmpty()) return
+        val previous = recent().toMutableList()
+        for (id in ids) {
+            val (stats, epochs) = rawQuery("SELECT summary,epochs FROM nights WHERE id=?", arrayOf(id)).use {
+                check(it.moveToFirst())
+                decode(JSONObject(it.getString(0))) to readEpochs(it.getBlob(1))
+            }
+            val result = stats + analysis.analyze(epochs, previous)
+            val detail = result.filterKeys { it == "stages" || it == "confidence" }
+            val summary = result - detail.keys
+            execSQL("UPDATE nights SET summary=?, detail=?, analysis_version=?, revision=revision+1, synced=0 WHERE id=?",
+                arrayOf<Any>(JSONObject(summary).toString(), JSONObject(detail).toString(), ANALYSIS_VERSION, id))
+            previous.add(0, summary)
+            if (previous.size > 60) previous.removeAt(60)
+        }
+    }
+
+    fun history(): List<Map<String, Any?>> = synchronized(sessions) {
+        if (!dbFile.isFile) return@synchronized emptyList()
+        database {
+            analyzePending()
+            recent()
+        }
+    }
+
+    fun detail(id: String): Map<String, Any?>? = synchronized(sessions) {
+        if (!dbFile.isFile) return@synchronized null
+        database {
+            analyzePending()
+            rawQuery("SELECT summary,detail FROM nights WHERE ended IS NOT NULL AND id=?", arrayOf(id)).use {
+                if (!it.moveToFirst()) return@database null
+                decode(JSONObject(it.getString(0))) + decode(JSONObject(it.getString(1)))
+            }
+        }
+    }
+
+    fun hasPending(): Boolean = synchronized(sessions) {
+        dbFile.isFile && database {
+            rawQuery("SELECT 1 FROM nights WHERE ended IS NOT NULL AND (synced=0 OR analysis_version<?) LIMIT 1",
+                arrayOf(ANALYSIS_VERSION.toString())).use { it.moveToFirst() }
+        }
+    }
+
+    fun pending(): Map<String, Any?>? = synchronized(sessions) {
+        if (!dbFile.isFile) return@synchronized null
+        database {
+            analyzePending()
+            rawQuery("SELECT summary,detail,epochs,revision FROM nights WHERE ended IS NOT NULL AND synced=0 " +
+                "ORDER BY started LIMIT 1", null).use {
+                if (!it.moveToFirst()) return@database null
+                decode(JSONObject(it.getString(0))) + decode(JSONObject(it.getString(1))) + mapOf(
+                    "epochs" to readEpochs(it.getBlob(2)).map(SleepEpoch::toMap), "revision" to it.getInt(3))
+            }
+        }
+    }
+
+    fun ack(id: String, revision: Int): Unit = synchronized(sessions) {
+        database {
+            execSQL("UPDATE nights SET synced=1 WHERE id=? AND revision=? AND ended IS NOT NULL",
+                arrayOf<Any>(id, revision))
+        }
+    }
 }

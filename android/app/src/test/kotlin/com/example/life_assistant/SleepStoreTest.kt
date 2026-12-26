@@ -1,6 +1,7 @@
 package com.example.life_assistant
 
 import android.content.Context
+import android.database.sqlite.SQLiteDatabase
 import android.hardware.Sensor
 import android.hardware.SensorManager
 import org.junit.Assert.*
@@ -113,5 +114,71 @@ class SleepStoreTest {
         assertTrue(store().cleanup(expiry - 1))
         assertFalse(store().cleanup(expiry))
         assertEquals(finished, store().status())
+    }
+
+    @Test fun replayAfterUpgradeUsesOnlyStoredFeaturesAndRejectsLateAcknowledgement() {
+        val source = store()
+        assertFalse(source.hasPending())
+        source.start(start, 92)
+        source.sample(Sensor.TYPE_HEART_RATE, 0, 0, 3, floatArrayOf(63f))
+        source.sample(Sensor.TYPE_ACCELEROMETER, 0, 0, 3, floatArrayOf(0f, 0f, g))
+        assertNull(source.pending())
+        assertFalse(source.shouldStop(start + EPOCH_MS))
+        source.finish(start + 2 * EPOCH_MS, 91, "scheduled")
+        assertFalse(source.cleanup(start + 8 * 86_400_000L))
+        val night = store().pending()!!
+        val id = night["id"] as String
+        val firstRevision = night["revision"] as Int
+        val windows = night["epochs"] as List<*>
+        assertEquals(2, windows.size)
+        assertEquals(63.0, (windows[0] as Map<*, *>)["hr"])
+        assertNull((windows[1] as Map<*, *>)["accMean"])
+        assertEquals(listOf("unknown", "unknown"), night["stages"])
+        assertEquals(listOf(null, null), night["confidence"])
+        assertFalse(night.containsKey("raw"))
+        store().ack(id, firstRevision)
+        assertNull(store().pending())
+        assertFalse(store().hasPending())
+        // Simulate upgrading from an earlier release after its raw samples expired.
+        SQLiteDatabase.openOrCreateDatabase(File(directory, "nights.db"), null).use {
+            it.execSQL("UPDATE nights SET analysis_version=0")
+        }
+        assertTrue(store().hasPending())
+        val recalculated = store().pending()!!
+        assertEquals(windows, recalculated["epochs"])
+        val revision = recalculated["revision"] as Int
+        assertTrue(revision > firstRevision)
+        store().ack(id, firstRevision)
+        assertTrue(store().hasPending())
+        store().ack(id, revision)
+        assertFalse(store().hasPending())
+        val history = store().history().single()
+        assertEquals(id, history["id"])
+        assertTrue(listOf("stages", "confidence", "epochs").none { history.containsKey(it) })
+        val detail = store().detail(id)!!
+        assertEquals(night["stages"], detail["stages"])
+        assertEquals(night["confidence"], detail["confidence"])
+        assertFalse(detail.containsKey("epochs"))
+        assertNull(store().detail("unknown"))
+    }
+
+    @Test fun firstAnalysisMigratesAnUnmodifiedCaptureOnlyDatabase() {
+        directory.mkdirs()
+        SQLiteDatabase.openOrCreateDatabase(File(directory, "nights.db"), null).use {
+            it.execSQL("""CREATE TABLE nights (
+                id TEXT PRIMARY KEY, started INTEGER NOT NULL, ended INTEGER,
+                battery INTEGER NOT NULL, summary TEXT, epochs BLOB,
+                analysis_version INTEGER NOT NULL DEFAULT 0, synced INTEGER NOT NULL DEFAULT 0,
+                mismatch INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 0
+            )""")
+            val metadata = """{"id":"legacy","startedAt":$start,"endedAt":${start + EPOCH_MS}}"""
+            val data = """[{"startMs":$start,"accCount":0,"hrCount":0}]""".toByteArray().gzip()
+            it.execSQL("INSERT INTO nights(id,started,ended,battery,summary,epochs) VALUES('legacy',?,?,80,?,?)",
+                arrayOf<Any>(start, start + EPOCH_MS, metadata, data))
+        }
+        val record = store().pending()!!
+        assertEquals("legacy", record["id"])
+        assertEquals(listOf("unknown"), record["stages"])
+        assertEquals(1, store().history().size)
     }
 }

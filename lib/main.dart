@@ -9,12 +9,32 @@ import 'package:flutter/services.dart';
 import 'controllers/app_controller.dart';
 import 'data/local_store.dart';
 import 'data/mysql_repository.dart';
+import 'data/sleep_repository.dart';
 import 'pages/app_pages.dart';
 import 'platform/focus_engine.dart';
 import 'widgets/screen_viewport.dart';
 import 'widgets/app_clock.dart';
 
 const deviceChannel = MethodChannel('life_assistant/device');
+
+/// A separate engine runs only while Android has scheduled a connected upload.
+@pragma('vm:entry-point')
+Future<void> sleepUpload() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final sync = SleepSync();
+  var success = false;
+  try {
+    await sync.flush();
+    success = true;
+  } catch (error) {
+    // Keep details out of logs. Android retries unacknowledged nights.
+    debugPrint('Sleep sync failed: ${error.runtimeType}');
+  } finally {
+    await sync.channel.invokeMethod<void>('uploadFinished', {
+      'success': success,
+    });
+  }
+}
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();

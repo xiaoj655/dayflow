@@ -24,6 +24,7 @@ void main() {
         final messenger = tester.binding.defaultBinaryMessenger;
         messenger.setMockMethodCallHandler(channel, (call) async {
           calls.add(call.method);
+          if (call.method == 'history') return [];
           if (call.method == 'configure') state.addAll(call.arguments as Map);
           return state;
         });
@@ -39,7 +40,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byType(SleepPage), findsOneWidget);
         expect(find.text('23:00 – 次日 12:00'), findsOneWidget);
-        expect(calls, ['status']);
+        expect(calls, ['status', 'history']);
         await tester.tap(find.text('开启监测'));
         await tester.pumpAndSettle();
         expect(state['enabled'], isTrue);
@@ -68,6 +69,7 @@ void main() {
   testWidgets('permission denial leaves monitoring disabled', (tester) async {
     final messenger = tester.binding.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'history') return [];
       if (call.method == 'configure') {
         throw PlatformException(code: 'PERMISSION', message: '请先授予心率权限');
       }
@@ -82,5 +84,44 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('监测已关闭'), findsOneWidget);
     expect(find.text('请先授予心率权限'), findsOneWidget);
+  });
+  testWidgets('summary uses Shanghai wake date and excludes unknown windows', (
+    tester,
+  ) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final start = DateTime.utc(2026, 11, 8, 15, 50).millisecondsSinceEpoch;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'history') {
+        return [
+          {
+            'id': 'first',
+            'sleepStart': start,
+            'wakeAt': start + 8 * 3600000,
+            'sleepSeconds': 7 * 3600,
+            'awakeSeconds': 2400,
+            'nightHr': 63.2,
+            'valid': false,
+          },
+          {'id': 'second', 'endedAt': start - 86400000, 'sleepSeconds': 0},
+        ];
+      }
+      return {'enabled': true};
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await configure(tester, diameter: 192);
+    await reveal(tester, find.text('睡眠'));
+    await tester.tap(find.text('睡眠'));
+    await tester.pumpAndSettle();
+    expect(find.text('11-09 · 睡眠'), findsOneWidget);
+    expect(find.text('7时00分'), findsOneWidget);
+    expect(find.text('23:50 – 07:50'), findsOneWidget);
+    expect(find.text('夜醒 40分'), findsOneWidget);
+    expect(find.text('未知 20分'), findsOneWidget);
+    await reveal(tester, find.text('睡眠记录'));
+    await tester.tap(find.text('睡眠记录'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('未识别'));
+    await tester.pumpAndSettle();
+    expect(find.text('未识别到连续睡眠'), findsOneWidget);
   });
 }

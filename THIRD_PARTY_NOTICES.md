@@ -1,5 +1,7 @@
 # 第三方许可声明
 
+睡眠模型基于 Walch, O. (2019). [Motion and heart rate from a wrist-worn wearable and labeled sleep from polysomnography (version 1.0.0)](https://doi.org/10.13026/hmhs-py35). PhysioNet 训练。数据集按 [Open Data Commons Attribution License v1.0](https://opendatacommons.org/licenses/by/1-0/) 提供。项目只包含模型及训练工具，不包含原始样本。
+
 Dayflow 的代码、文档及项目原创图标采用 [MIT License](LICENSE)。图标由项目作者自行制作或通过 AI 生成，未引入第三方图标素材。
 
 第三方依赖保留各自的版权及许可证，不因本项目采用 MIT 而改变。直接依赖的许可原文保存在 `docs/licenses/`：

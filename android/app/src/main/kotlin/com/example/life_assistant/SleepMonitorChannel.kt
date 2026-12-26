@@ -9,6 +9,15 @@ import android.widget.TextView
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 
+// MethodChannel.Result allows replies from any thread. Keep both database reads
+// and encoding potentially large lists of epochs off the Android UI thread.
+internal fun sleepRead(result: MethodChannel.Result, block: () -> Any?) {
+    SleepWorker.io.post {
+        try { result.success(block()) }
+        catch (_: Exception) { result.error("SLEEP_ERROR", "读写本地睡眠记录失败", null) }
+    }
+}
+
 /** Foreground and background health permissions must be requested separately. */
 internal class SleepMonitorChannel(
     private val activity: Activity,
@@ -23,9 +32,8 @@ internal class SleepMonitorChannel(
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "status" -> status(result)
-            "history" -> read(result) { store.history() }
-            "pending" -> read(result) { store.pending() }
-            "ack" -> read(result) { store.ack(requireNotNull(call.argument<String>("id"))); null }
+            "history" -> sleepRead(result) { store.history() }
+            "detail" -> sleepRead(result) { store.detail(requireNotNull(call.argument<String>("id"))) }
             "configure" -> {
                 if (requesting || otherPermissionPending()) {
                     result.error("SLEEP_ERROR", "正在等待系统授权", null)
@@ -50,20 +58,9 @@ internal class SleepMonitorChannel(
         }
     }
 
-    private fun read(result: MethodChannel.Result, block: () -> Any?) {
-        SleepWorker.io.post {
-            try {
-                val value = block()
-                SleepWorker.main.post { result.success(value) }
-            } catch (_: Exception) {
-                SleepWorker.main.post { result.error("SLEEP_ERROR", "读取本地睡眠记录失败", null) }
-            }
-        }
-    }
-
     private fun status(result: MethodChannel.Result) {
         val state = monitor.status()
-        read(result) { state + SleepSensors(app).describe() + mapOf("stats" to store.status()) }
+        sleepRead(result) { state + SleepSensors(app).describe() + mapOf("stats" to store.status()) }
     }
 
     fun onPermissionResult(code: Int) {

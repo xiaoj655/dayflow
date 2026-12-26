@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../app_colors.dart';
+import '../models/task.dart' show chinaNow, dayKey;
 import '../widgets/wear_controls.dart';
 import 'app_pages.dart';
 
@@ -25,6 +26,8 @@ class _SleepPageState extends State<SleepPage> with WidgetsBindingObserver {
   bool _saving = false;
   int _request = 0;
   Timer? _timer;
+  List<_Night> _nights = const [];
+  String? _selected;
 
   bool get _enabled => _state?['enabled'] == true;
   int get _start => _state?['startMinutes'] ?? 1380;
@@ -61,8 +64,20 @@ class _SleepPageState extends State<SleepPage> with WidgetsBindingObserver {
         settings,
       );
       if (!mounted || request != _request) return;
+      final oldStats = _state?['stats'] as Map?;
+      final stats = state?['stats'] as Map?;
+      final loadHistory =
+          _state == null ||
+          oldStats?['endedAt'] != stats?['endedAt'] ||
+          (_state?['running'] == true && state?['running'] != true);
       _state = state;
       _error = state?['error'];
+      if (loadHistory) {
+        final rows = await _sleep.invokeListMethod<Map>('history');
+        if (!mounted || request != _request) return;
+        _nights = [for (final row in rows ?? const <Map>[]) _Night(row)];
+        _selected = null;
+      }
     } on PlatformException catch (error) {
       _error = error.message ?? '无法读取睡眠监测状态';
     } on MissingPluginException {
@@ -117,10 +132,49 @@ class _SleepPageState extends State<SleepPage> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final state = _state;
     final running = state?['running'] == true;
+    final night =
+        _nights.where((n) => n.id == _selected).firstOrNull ??
+        _nights.firstOrNull;
     return AppPage(
+      key: ValueKey(night?.id),
       isRound: true,
       children: [
-        const _Caption('睡眠'),
+        if (night == null)
+          const _Caption('睡眠')
+        else ...[
+          _Caption('${night.date} · 睡眠'),
+          _NightSummary(night),
+          if (_nights.length > 1)
+            TextButton(
+              onPressed: () async {
+                final id = await Navigator.push<String>(
+                  context,
+                  appRoute<String>(
+                    context,
+                    builder: (context) => AppPage(
+                      isRound: true,
+                      children: [
+                        const _Caption('睡眠记录'),
+                        for (final item in _nights)
+                          TextButton(
+                            onPressed: () => Navigator.pop(context, item.id),
+                            child: Text(
+                              '${item.date}  ${item.label}',
+                              style: const TextStyle(fontSize: 13),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                );
+                if (!mounted) return;
+                if (id != null) setState(() => _selected = id);
+                await _refresh();
+              },
+              child: const Text('睡眠记录'),
+            ),
+          const _Caption('自动监测'),
+        ],
         if (state != null) ...[
           _Panel([
             Text(
@@ -156,7 +210,8 @@ class _SleepPageState extends State<SleepPage> with WidgetsBindingObserver {
         ] else if (state == null)
           const _Caption('读取中…'),
         if (state != null) ...[
-          if (!_enabled) const _Caption('夜间采集动作和心率，原始数据仅在手表保留 7 天。'),
+          if (!_enabled)
+            const _Caption('原始动作和心率只在手表保留 7 天。特征和分析同步到自建数据库，明文连接不加密。'),
           const _Caption('监测时段 · 上海时间'),
           for (final start in [true, false])
             Padding(
@@ -266,5 +321,60 @@ class _Diagnostics extends StatelessWidget {
         ]),
       ],
     );
+  }
+}
+
+String _duration(int seconds) {
+  if (seconds > 0 && seconds < 60) return '不足1分';
+  final minutes = seconds ~/ 60;
+  if (minutes < 60) return '$minutes分';
+  return '${minutes ~/ 60}时${(minutes % 60).toString().padLeft(2, '0')}分';
+}
+
+DateTime _shanghai(int ms) =>
+    chinaNow(DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true));
+String _time(int ms) {
+  final date = _shanghai(ms);
+  return _clock(date.hour * 60 + date.minute);
+}
+
+class _Night {
+  _Night(this.data);
+  final Map data;
+  String get id => data['id'];
+  String get date => dayKey(_shanghai(wake ?? data['endedAt'])).substring(5);
+  int? get onset => data['sleepStart'];
+  int? get wake => data['wakeAt'];
+  int get duration => data['sleepSeconds'];
+  bool get valid => data['valid'] == true;
+  String get label => onset == null ? '未识别' : _duration(duration);
+  num? get heartRate => data['nightHr'];
+}
+
+class _NightSummary extends StatelessWidget {
+  const _NightSummary(this.night);
+  final _Night night;
+
+  @override
+  Widget build(BuildContext context) {
+    final start = night.onset, end = night.wake;
+    if (start == null || end == null) {
+      return const _Panel([_Caption('未识别到连续睡眠'), _Caption('请查看下方采集诊断')]);
+    }
+    final awake = night.data['awakeSeconds'] as int;
+    final unknown = (end - start) ~/ 1000 - night.duration - awake;
+    return _Panel([
+      Text(
+        night.label,
+        textAlign: TextAlign.center,
+        style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 25),
+      ),
+      _Caption('${_time(start)} – ${_time(end)}'),
+      _Caption('夜醒 ${_duration(awake)}'),
+      if (night.heartRate != null)
+        _Caption('睡眠心率 ${night.heartRate!.round()} 次/分'),
+      if (unknown > 0) _Caption('未知 ${_duration(unknown)}'),
+      if (!night.valid) const _Caption('记录不完整，时长仅供参考'),
+    ]);
   }
 }

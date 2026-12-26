@@ -36,6 +36,8 @@ Flutter 原生 Android 应用，由 Hermes 编排与填写任务，手表查看�
 - 小米手表 6 为当前适配目标。在生活列表底部进入「睡眠」，首次开启时按提示授予通知、心率权限。默认按上海时间 23:00–次日 12:00 监测，开始和最晚结束时间可通过表冠调整。关闭开关或点击通知中的「关闭监测」可停止。
 - 夜间由 Android 前台服务记录动作、心率及可用的佩戴信号。后台启动受限时使用静默常驻通知，白天停止采集。系统回收常驻服务或重启后，可能需要重新打开 Dayflow。原始样本在手表私有目录保留 7 天，按 30 秒保存特征。
 - 「采集诊断」区分发现传感器与实际监听，展示覆盖率、最长断档、延迟和起止电量。用普通模式和系统睡眠模式分别熄屏测试 30 分钟，再脱离调试连接和充电器进行整夜测试。与同样设置下关闭 Dayflow 监测的夜间耗电比较，目标为额外耗电不超过 10 个百分点。小米手表 6 的后台行为和功耗仍待实测。
+- 手表本地估计入睡、晨醒、睡眠与夜间清醒时长、睡眠心率。15 分钟内有至少 10 分钟睡眠才作为边界依据；06:00 以后持续清醒 30 分钟且已有至少 90 分钟主睡眠时可提前停止。离腕或缺测时段记为未知，不累加到任一时长。可在「睡眠记录」查看最近 60 次监测。
+- 监测结束后，系统在联网时安排同步。以醒来的上海日期归档，Hermes 可用 `sleep --date YYYY-MM-DD` 查询。首次同步前请按[数据库升级说明](docs/setup.md#5-已有数据库升级)创建睡眠表。使用明文连接时，30 秒特征和分析结果的传输也未经加密。
 
 ### 工作提醒
 
@@ -129,6 +131,9 @@ Flutter 原生 Android 应用，由 Hermes 编排与填写任务，手表查看�
     <td align="center"><img src="docs/screenshots/work-history.png" width="200" height="200" alt="工作完成记录"><br>工作完成记录</td>
     <td align="center"><img src="docs/screenshots/sleep-monitor.png" width="200" height="200" alt="睡眠监测"><br>睡眠监测</td>
   </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/sleep-night.png" width="200" height="200" alt="夜间睡眠"><br>夜间睡眠</td>
+  </tr>
 </table>
 
 更新全部图片与此区块：
@@ -143,7 +148,7 @@ python3 scripts/capture_watch_ui.py
 
 对外名称为 Dayflow。内部 Flutter 包名 `life_assistant`、Android 包名 `com.example.life_assistant` 保留，已有安装和数据库无需因改名迁移。Hermes skill 使用 `skills/dayflow/`，命令为 `/dayflow`，可选安装。主要实测设备为小米手表 5（480×480、density 320）。其他圆屏、矩形 Android 设备可尝试使用，但表冠、触感和后台行为尚未全面验证。小米手机勿扰联动依赖厂商系统；不支持 Web 或多用户数据隔离。Android 最低版本为 8.0，专注和工作提醒已接入持续活动通知；小米手表亮屏后停留效果待安装后实测，普通浏览无限停留尚未实现。
 
-完整步骤见 **[从零部署](docs/setup.md)**，包括数据库与权限、TLS 指纹、手表授权、Hermes 安装和数据库升级。已有数据库升级前先备份，再运行 `scripts/migrate_database.py`（使用已配置的 Python 依赖环境）幂等执行增量迁移（如 `005_work_pool.sql`、`006_task_steps.sql`）；迁移仅添加缺失字段，不覆盖历史记录。
+完整步骤见 **[从零部署](docs/setup.md)**，包括数据库与权限、TLS 指纹、手表授权、Hermes 安装和数据库升级。已有数据库升级前先备份，再运行 `scripts/migrate_database.py`（使用已配置的 Python 依赖环境）幂等执行增量迁移（如 `006_task_steps.sql`、`007_sleep.sql`）；迁移仅添加缺失字段和表，不覆盖历史记录。
 
 ```bash
 # Python 3.10+；只创建缺失文件，不覆盖已有配置。

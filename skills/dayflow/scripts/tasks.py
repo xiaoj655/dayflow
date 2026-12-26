@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Dayflow task operations shared by Hermes and the companion app."""
+"""Dayflow task management and read-only focus and sleep queries for Hermes."""
 import argparse
 from datetime import date, datetime, timezone, timedelta
 import hashlib
@@ -13,6 +13,15 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 CHINA = timezone(timedelta(hours=8))
 DETAIL_FIELDS = ('task_value', 'minimum_goal', 'completion_standard', 'start_action', 'estimated_minutes')
+
+
+def apply_schema(cursor, path):
+    """Execute the project's simple semicolon-separated DDL, one statement at a time."""
+    schema = '\n'.join(line for line in path.read_text(encoding='utf-8').splitlines()
+                       if not line.lstrip().startswith('--'))
+    for statement in schema.split(';'):
+        if statement.strip():
+            cursor.execute(statement.strip())
 
 
 def migrate_task_details(cursor):
@@ -113,6 +122,38 @@ def set_step_completed(cursor, task_id, step_id, completed=True):
 
 def today():
     return datetime.now(CHINA).date().isoformat()
+
+
+def calendar_day(value):
+    day = date.fromisoformat(value)
+    if day.isoformat() != value:
+        raise ValueError('Expected YYYY-MM-DD')
+    return day
+
+
+def sleep_summary(row):
+    result = dict(row)
+    for key in ('started_at', 'ended_at', 'sleep_start', 'wake_at'):
+        if result[key] is not None:
+            result[key] = result[key].replace(tzinfo=timezone.utc).astimezone(CHINA).isoformat()
+    result['valid'] = bool(result['valid'])
+    return result
+
+
+def sleep_sessions(cursor, day):
+    cursor.execute('''SELECT * FROM la_sleep_sessions WHERE wake_date=%s
+        ORDER BY started_at, id''', (day,))
+    sessions = [sleep_summary(row) for row in cursor.fetchall()]
+    if sessions:
+        windows = {row['id']: {} for row in sessions}
+        cursor.execute('''SELECT e.session_id, e.stage, COUNT(*) AS windows_count
+            FROM la_sleep_epochs e JOIN la_sleep_sessions s ON s.id=e.session_id
+            WHERE s.wake_date=%s GROUP BY e.session_id, e.stage''', (day,))
+        for row in cursor.fetchall():
+            windows[row['session_id']][row['stage']] = row['windows_count']
+        for session in sessions:
+            session['stage_windows'] = windows[session['id']]
+    return sessions
 
 
 def connect():
@@ -295,20 +336,21 @@ def main():
     carry = commands.add_parser('carry'); carry.add_argument('--id', required=True)
     archive = commands.add_parser('archive'); archive.add_argument('--id', required=True)
     history = commands.add_parser('history'); history.add_argument('--limit', type=int, default=30)
+    sleep = commands.add_parser('sleep', help='Read sleep sessions by Shanghai wake date')
+    sleep.add_argument('--date', type=calendar_day, required=True, metavar='YYYY-MM-DD')
     args = parser.parse_args()
     connection = connect()
     try:
         with connection.cursor() as cursor:
             if args.command == 'init':
-                schema = '\n'.join(line for line in (ROOT / 'references/schema.sql').read_text().splitlines() if not line.lstrip().startswith('--'))
-                for statement in schema.split(';'):
-                    if statement.strip(): cursor.execute(statement)
+                apply_schema(cursor, ROOT / 'references/schema.sql')
                 added = migrate_task_details(cursor)
                 output = {'schema': 'ready', 'added_columns': added}
             elif args.command == 'list': output = [row for row in list_tasks(cursor, args.date) if args.space is None or row['space'] == args.space]
             elif args.command == 'put': output = put_task(cursor, json.loads(args.input.read_text()), args.id)
             elif args.command == 'step': output = set_step_completed(cursor, args.id, args.step, not args.undo)
             elif args.command == 'work-history': output = work_tasks(cursor, completed=True)
+            elif args.command == 'sleep': output = sleep_sessions(cursor, args.date)
             elif args.command == 'waiting':
                 cursor.execute("UPDATE la_task_days SET waiting=%s WHERE id=%s AND space='work' AND completed_at IS NULL", (not args.undo, args.id))
                 cursor.execute("SELECT id, waiting FROM la_task_days WHERE id=%s AND space='work' AND completed_at IS NULL", (args.id,))

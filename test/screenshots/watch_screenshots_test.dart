@@ -49,14 +49,17 @@ void main() {
       var working = false;
       const workChannel = MethodChannel('life_assistant/work');
       const sleepChannel = MethodChannel('life_assistant/sleep');
+      final nights = <Map<String, dynamic>>[];
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
         sleepChannel,
-        (call) async => {
-          'enabled': true,
-          'startMinutes': 1380,
-          'endMinutes': 720,
-          'running': false,
-        },
+        (call) async => call.method == 'history'
+            ? nights
+            : {
+                'enabled': true,
+                'startMinutes': 1380,
+                'endMinutes': 720,
+                'running': false,
+              },
       );
       addTearDown(
         () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -185,6 +188,24 @@ void main() {
         await capture('tasks');
         await open(const SleepPage());
         await capture('sleep-monitor');
+        await back();
+        nights.add({
+          'id': 'demo-night',
+          'sleepStart': DateTime.utc(
+            2026,
+            10,
+            31,
+            16,
+            25,
+          ).millisecondsSinceEpoch,
+          'wakeAt': DateTime.utc(2026, 11, 1, 0, 5).millisecondsSinceEpoch,
+          'sleepSeconds': 7 * 3600 + 24 * 60,
+          'awakeSeconds': 16 * 60,
+          'nightHr': 56,
+          'valid': true,
+        });
+        await open(const SleepPage());
+        await capture('sleep-night');
         await back();
         await controller.selectSpace('work');
         await capture('work-tasks');
