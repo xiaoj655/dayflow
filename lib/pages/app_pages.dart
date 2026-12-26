@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../app_colors.dart';
+import 'sleep_page.dart';
 
 import 'package:flutter/services.dart';
 
@@ -590,6 +591,12 @@ class _TaskListPageState extends State<TaskListPage> {
                 onPressed: () =>
                     _open(context, HistoryPage(controller: controller)),
                 child: const Text('专注时段'),
+              ),
+            if (isRound && controller.space == 'life')
+              TextButton.icon(
+                onPressed: () => _open(context, const SleepPage()),
+                icon: const Icon(Icons.bedtime_outlined, size: 18),
+                label: const Text('睡眠'),
               ),
             if (controller.offline)
               Padding(

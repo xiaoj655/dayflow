@@ -13,6 +13,7 @@ import 'package:life_assistant/data/local_store.dart';
 import 'package:life_assistant/main.dart';
 import 'package:life_assistant/models/task.dart';
 import 'package:life_assistant/pages/app_pages.dart';
+import 'package:life_assistant/pages/sleep_page.dart';
 import 'package:life_assistant/widgets/app_clock.dart';
 
 import '../fakes.dart';
@@ -47,6 +48,22 @@ void main() {
       final repository = screenshotRepository('2026-11-01');
       var working = false;
       const workChannel = MethodChannel('life_assistant/work');
+      const sleepChannel = MethodChannel('life_assistant/sleep');
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        sleepChannel,
+        (call) async => {
+          'enabled': true,
+          'startMinutes': 1380,
+          'endMinutes': 720,
+          'running': false,
+        },
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          sleepChannel,
+          null,
+        ),
+      );
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
         workChannel,
         (call) async => {
@@ -166,6 +183,9 @@ void main() {
         expect(find.text('整理书桌'), findsOneWidget);
         expect(AppClock.now(tester.element(find.text('整理书桌'))), now);
         await capture('tasks');
+        await open(const SleepPage());
+        await capture('sleep-monitor');
+        await back();
         await controller.selectSpace('work');
         await capture('work-tasks');
         await open(WorkTaskHistoryPage(controller: controller, isRound: true));

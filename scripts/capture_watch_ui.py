@@ -54,6 +54,7 @@ PAGES = (
     ('reminder-interval', '提醒间隔'),
     ('work-end-time', '自动关闭时间'),
     ('work-history', '工作完成记录'),
+    ('sleep-monitor', '睡眠监测'),
 )
 BEGIN = '<!-- BEGIN WATCH SCREENSHOTS -->'
 END = '<!-- END WATCH SCREENSHOTS -->'

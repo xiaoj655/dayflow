@@ -16,6 +16,7 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    private val sleep by lazy { SleepMonitorChannel(this) { permissionResult != null } }
     private var workPermissions = false
     private var permissionResult: MethodChannel.Result? = null
     private var rotaryChannel: MethodChannel? = null
@@ -24,10 +25,11 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+        MethodChannel(messenger, "life_assistant/sleep").setMethodCallHandler(sleep)
         MethodChannel(messenger, "life_assistant/work").setMethodCallHandler { call, result ->
             try {
                 if (call.method == "permissions") {
-                    check(permissionResult == null) { "正在等待系统授权" }
+                    check(permissionResult == null && !sleep.requesting) { "正在等待系统授权" }
                     workPermissions = true; permissionResult = result; advancePermissions()
                 } else result.success(WorkMode(this).handle(call.method, call.arguments as? Map<*, *> ?: emptyMap<Any, Any>())) }
             catch (error: Exception) { result.error("WORK_ERROR", error.message, null) }
@@ -37,7 +39,7 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 try {
                     if (call.method == "permissions") {
-                        check(permissionResult == null) { "正在等待系统授权" }
+                        check(permissionResult == null && !sleep.requesting) { "正在等待系统授权" }
                         workPermissions = false
                         permissionResult = result
                         advancePermissions()
@@ -104,8 +106,15 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        // A visible activity can restore a resident health service after a reboot.
+        if (!sleep.requesting) SleepMonitor(this).resume()
+    }
+
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        sleep.onPermissionResult(requestCode)
         if (requestCode == 74 && permissionResult != null) {
             if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) advancePermissions()
             else permissionError("需要通知权限，才能在专注结束时提醒你")
