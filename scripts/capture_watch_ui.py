@@ -57,6 +57,7 @@ PAGES = (
     ('sleep-monitor', '睡眠监测'),
     ('sleep-night', '夜间睡眠'),
     ('sleep-stages', '实验性睡眠分期'),
+    ('sleep-trends', '睡眠趋势'),
 )
 BEGIN = '<!-- BEGIN WATCH SCREENSHOTS -->'
 END = '<!-- END WATCH SCREENSHOTS -->'

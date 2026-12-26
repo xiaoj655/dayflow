@@ -215,17 +215,55 @@ void main() {
           'sleepSeconds': 7 * 3600 + 24 * 60,
           'awakeSeconds': 16 * 60,
           'nightHr': 56,
+          'recovery': {
+            'level': 'stable',
+            'flags': <String>[],
+            'baselineNights': 19,
+            'sleepDeltaSeconds': 840,
+            'hrDelta': -2,
+            'awakeDeltaSeconds': -300,
+            'onsetDeltaMinutes': -12,
+          },
           'valid': true,
         });
+        for (final (i, minutes) in [405, 477, 435, 389, 463, 409].indexed) {
+          final wake = DateTime.utc(2026, 10, 31 - i, 0, 5);
+          nights.add({
+            'id': 'demo-$i',
+            'wakeAt': wake.millisecondsSinceEpoch,
+            'sleepStart': wake
+                .subtract(Duration(minutes: minutes + 12))
+                .millisecondsSinceEpoch,
+            'sleepSeconds': minutes * 60,
+            'awakeSeconds': 720,
+            'nightHr': 55 + i,
+            'valid': true,
+          });
+        }
         await open(const SleepPage());
         await capture('sleep-night');
         final stages = find.text('睡眠分期 · 实验');
+        await tester.scrollUntilVisible(
+          stages,
+          60,
+          scrollable: find.byType(Scrollable).last,
+        );
         await Scrollable.ensureVisible(tester.element(stages), alignment: .5);
         await tester.pumpAndSettle();
         await tester.tap(stages);
         await tester.pumpAndSettle();
         expect(find.byKey(const ValueKey('sleep-timeline')), findsOneWidget);
         await capture('sleep-stages');
+        await back();
+        await Scrollable.ensureVisible(
+          tester.element(find.text('睡眠趋势')),
+          alignment: .5,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('睡眠趋势'));
+        await tester.pumpAndSettle();
+        expect(find.text('7 天'), findsOneWidget);
+        await capture('sleep-trends');
         await back();
         await back();
         await controller.selectSpace('work');

@@ -1,6 +1,6 @@
 ---
 name: dayflow
-description: 管理 Dayflow 每日任务、固定习惯和任务教程，查询专注与睡眠记录。直接操作用户自托管的 MySQL 数据库。
+description: 管理 Dayflow 每日任务、固定习惯和任务教程，查询睡眠、恢复、专注记录及其关联。直接操作用户自托管的 MySQL 数据库。
 ---
 
 # Dayflow
@@ -27,6 +27,8 @@ python "${HERMES_SKILL_DIR}/scripts/tasks.py" carry --id 'TEMPLATE_UUID:2026-10-
 python "${HERMES_SKILL_DIR}/scripts/tasks.py" archive --id TEMPLATE_UUID
 python "${HERMES_SKILL_DIR}/scripts/tasks.py" history --limit 30
 python "${HERMES_SKILL_DIR}/scripts/tasks.py" sleep --date 2026-10-24
+python "${HERMES_SKILL_DIR}/scripts/tasks.py" recovery --date 2026-10-24
+python "${HERMES_SKILL_DIR}/scripts/tasks.py" sleep-trends --start 2026-09-27 --end 2026-10-24
 ```
 
 `init` 用于准备或升级数据库；创建缺失的表，并幂等补充任务详情、跨日来源、空间、工作池与任务步骤字段，不清空数据、不改写历史快照。现有表结构见 [references/schema.sql](references/schema.sql)。
@@ -36,6 +38,16 @@ python "${HERMES_SKILL_DIR}/scripts/tasks.py" sleep --date 2026-10-24
 `sleep --date YYYY-MM-DD` 只读查询上海时间当天醒来的全部监测记录。未识别到醒来时按监测结束日归档。返回时间含上海时区偏移。空列表表示库中尚无该日记录，手表离线时可能尚未同步。
 
 区分监测起止与估计入睡、醒来时间。报告时优先说明 `valid`、加速度与心率覆盖率及停止原因。无效记录仅供排查，不能用监测时长代替睡眠时长。`stage_windows` 仅统计估计入睡至晨醒之间的 30 秒窗口，分期为实验估计，`unknown` 表示无法判定，`sleep` 表示睡眠但未细分阶段。不要把缺失当清醒、推测缺失的分期、伪造记录或作医学诊断。
+
+## 恢复与专注关联
+
+还未积累满 14 个有效夜晚时，只报告基线进度和已有指标。评估详情中 `mismatch` 表示用户主动标记感觉不符，未标记不能推断为认可。可选的 `rmssdMs` 和 `rmssdWindows` 表示通过质量检查的睡眠逐搏间期差值均方根中位数（毫秒）及 5 分钟组数，仅供研究，不纳入评分。缺少时不要以普通心率估算。
+
+`recovery --date YYYY-MM-DD` 返回当天睡眠时长最长的有效记录对应的手表评估。若没有有效记录或该记录没有评估则返回 `null`，先查询当天 `sleep` 检查数据质量和同步情况。基准取此前 28 天的有效夜晚，不包含当晚。说明基准夜数及相对个人中位数的变化，保留缺失值。区分积累基准（`building`）、平稳（`stable`）、需留意（`watch`）、偏低（`low`）和数据不足（`insufficient`）。`short`、`high_hr`、`awake` 分别表示睡眠偏短、夜间心率偏高、夜间清醒偏长。
+
+`sleep-trends` 默认查询截至上海今天的最近 28 天。`--start` 和 `--end` 采用上海醒来日，含首尾两天。每天取最长的有效主睡眠。`onset_minutes` 是相对午夜的分钟数，例如 23:40 为 -20，00:20 为 20。统计从醒来到下次主睡眠开始或当天结束前（取较早时间）启动的专注，按完整的实际计时时长相加，排除休息和不足 3 分钟的专注。总次数含中断，中断次数另列。
+
+先说明覆盖天数、缺少有效睡眠的日期、缺少专注记录的日期和有效配对数。缺少记录不能按 0 处理，今天的数据可能尚不完整。至少 7 对且两项都有变化时才报告 Spearman 秩相关，分别比较睡眠时长、入睡时间与醒来当天专注时长。正值表示睡得越久或入睡越晚时往往专注越久。专注记录受任务量和记录习惯影响，不能代替精力自评，也不能据相关性断言因果关系。仅做只读分析，不写入评估或补造记录。
 
 ## 任务格式
 

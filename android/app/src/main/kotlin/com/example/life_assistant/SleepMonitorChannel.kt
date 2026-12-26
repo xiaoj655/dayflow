@@ -34,6 +34,12 @@ internal class SleepMonitorChannel(
             "status" -> status(result)
             "history" -> sleepRead(result) { store.history() }
             "detail" -> sleepRead(result) { store.detail(requireNotNull(call.argument<String>("id"))) }
+            "setMismatch" -> sleepRead(result) {
+                store.setMismatch(requireNotNull(call.argument<String>("id")),
+                    requireNotNull(call.argument<Boolean>("mismatch")))
+                SleepUploadJob.enqueueIfNeeded(app)
+                null
+            }
             "configure" -> {
                 if (requesting || otherPermissionPending()) {
                     result.error("SLEEP_ERROR", "正在等待系统授权", null)
@@ -60,7 +66,9 @@ internal class SleepMonitorChannel(
 
     private fun status(result: MethodChannel.Result) {
         val state = monitor.status()
-        sleepRead(result) { state + SleepSensors(app).describe() + mapOf("stats" to store.status()) }
+        sleepRead(result) {
+            state + SleepSensors(app).describe() + mapOf("stats" to store.status(), "pending" to store.hasPending())
+        }
     }
 
     fun onPermissionResult(code: Int) {

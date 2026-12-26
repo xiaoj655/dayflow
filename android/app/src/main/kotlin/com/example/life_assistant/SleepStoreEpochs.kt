@@ -18,7 +18,9 @@ data class SleepEpoch(
     val worn: Boolean?,
     val accCount: Int,
     val hrCount: Int,
+    val rmssd5MinMs: Double? = null, // Local only, on the first epoch of each qualified group.
 ) {
+    fun localMap() = if (rmssd5MinMs == null) toMap() else toMap() + ("rmssd5MinMs" to rmssd5MinMs)
     fun toMap(): Map<String, Any?> = mapOf(
         "startMs" to startMs, "accMean" to accMean, "accStd" to accStd,
         "accMax" to accMax, "hr" to hr, "hrStd" to hrStd,
@@ -53,6 +55,7 @@ private class Bucket {
 
 /** Android guarantees ordering per sensor only. Join independent FIFO batches by sample time. */
 internal class SleepStoreEpochs(val startMs: Long) {
+    private val beats = SleepStoreBeats()
     private val buckets = mutableMapOf<Int, Bucket>()
     private var lastAccMs = 0
     private var longestGapMs = 0
@@ -60,11 +63,13 @@ internal class SleepStoreEpochs(val startMs: Long) {
     var lastSampleMs = 0
         private set
 
-    fun add(type: Int, ms: Int, delayNs: Long, accuracy: Int, x: Float, y: Float, z: Float) {
+    fun add(type: Int, ms: Int, delayNs: Long, accuracy: Int, x: Float, y: Float, z: Float, sampleNs: Long = -1L) {
         val bucket = buckets.getOrPut(ms / EPOCH_MS.toInt()) { Bucket() }
         maxDelayMs = maxOf(maxDelayMs, delayNs / 1_000_000L)
         lastSampleMs = maxOf(lastSampleMs, ms)
         when (type) {
+            Sensor.TYPE_HEART_BEAT -> beats.peak(ms, sampleNs,
+                if (accuracy == SensorManager.SENSOR_STATUS_NO_CONTACT) 0f else x)
             Sensor.TYPE_ACCELEROMETER -> {
                 val norm = sqrt(x.toDouble() * x + y.toDouble() * y + z.toDouble() * z)
                 if (!norm.isFinite() || norm == 0.0) return
@@ -88,11 +93,11 @@ internal class SleepStoreEpochs(val startMs: Long) {
     }
 
     /** Emit complete windows only. Gaps remain on the time axis, with explicit null measurements. */
-    fun epochs(endMs: Long): List<SleepEpoch> {
+    fun epochs(endMs: Long, includeBeats: Boolean = false): List<SleepEpoch> {
         var worn: Boolean? = null
         var heldHr: Double? = null
         var hrTime = -1
-        return List(((endMs - startMs) / EPOCH_MS).coerceIn(0, 2880).toInt()) { i ->
+        val result = MutableList(((endMs - startMs) / EPOCH_MS).coerceIn(0, 2880).toInt()) { i ->
             val bucket = buckets[i]
             val start = i * EPOCH_MS
             val off = bucket?.lostContact == true || (worn == false && bucket?.wearSignal != true)
@@ -108,6 +113,11 @@ internal class SleepStoreEpochs(val startMs: Long) {
                 hr?.mean ?: heldHr, hr?.std ?: heldHr?.let { 0.0 }, if (off) false else worn,
                 acc?.count ?: 0, hr?.count ?: 0)
         }
+        if (includeBeats) for (group in 0 until result.size / 10) {
+            val value = beats.value(result, group) ?: continue
+            result[group * 10] = result[group * 10].copy(rmssd5MinMs = value)
+        }
+        return result
     }
 
     fun diagnostics(endMs: Long, epochs: List<SleepEpoch>): Map<String, Any> {

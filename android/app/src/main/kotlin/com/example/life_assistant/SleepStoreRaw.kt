@@ -77,7 +77,7 @@ internal class SleepStoreRaw(private val file: File) {
                         val xyz = type == Sensor.TYPE_ACCELEROMETER
                         val y = if (xyz) input.readFloat() else 0f
                         val z = if (xyz) input.readFloat() else 0f
-                        epochs.add(type, ms, receipt - sample, accuracy, x, y, z)
+                        epochs.add(type, ms, receipt - sample, accuracy, x, y, z, sample)
                     }
                 }
             }

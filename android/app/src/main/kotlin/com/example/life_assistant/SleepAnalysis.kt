@@ -42,13 +42,14 @@ internal class SleepAnalysis(context: Context) {
             }
         }
         val summary = summarizeSleep(epochs, stages)
+        val recovery = sleepRecovery(summary, history, epochs.lastOrNull()?.startMs?.plus(EPOCH_MS) ?: 0L)
         return summary + mapOf(
             "model" to when {
                 binary == null -> "unavailable"
                 details == null -> binary.version
                 else -> binary.version + "+" + details.version
             },
-            "stages" to stages, "confidence" to confidence, "recovery" to null
+            "stages" to stages, "confidence" to confidence, "recovery" to recovery
         )
     }
 

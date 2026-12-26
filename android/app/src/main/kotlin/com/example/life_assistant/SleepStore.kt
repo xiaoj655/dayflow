@@ -1,6 +1,7 @@
 package com.example.life_assistant
 
 import android.content.Context
+import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.hardware.Sensor
 import android.os.SystemClock
@@ -26,7 +27,7 @@ class SleepStore(
     private companion object {
         const val DAY_MS = 86_400_000L
         // Increment when shipping a new model or changing recovery calculations.
-        const val ANALYSIS_VERSION = 2
+        const val ANALYSIS_VERSION = 3
         // The channel and the service use distinct SleepStore instances in the same process.
         val sessions = mutableMapOf<File, Session>()
     }
@@ -110,7 +111,7 @@ class SleepStore(
             val y = values.getOrNull(1) ?: 0f
             val z = values.getOrNull(2) ?: 0f
             session.raw.write(sensorType, offset.toInt(), sampleNs, receivedNs, accuracy, x, y, z)
-            session.samples.add(sensorType, offset.toInt(), receivedNs - sampleNs, accuracy, x, y, z)
+            session.samples.add(sensorType, offset.toInt(), receivedNs - sampleNs, accuracy, x, y, z, sampleNs)
         }
     }
 
@@ -118,10 +119,10 @@ class SleepStore(
         val session = restore(atMs) ?: return@synchronized
         session.raw.flush()
         val end = atMs.coerceIn(session.started, session.started + DAY_MS)
-        val epochs = session.samples.epochs(end)
+        val epochs = session.samples.epochs(end, includeBeats = true)
         val summary = session.summary(end, epochs, battery, reason)
         // Persist the features independently of raw retention; later versions can replay inference.
-        val features = JSONArray(epochs.map { it.toMap() }).toString().toByteArray().gzip()
+        val features = JSONArray(epochs.map { it.localMap() }).toString().toByteArray().gzip()
         database {
             execSQL("UPDATE nights SET ended=?, summary=?, epochs=? WHERE id=? AND ended IS NULL",
                 arrayOf<Any>(end, JSONObject(summary).toString(), features, session.id))
@@ -137,8 +138,8 @@ class SleepStore(
         }
         if (!dbFile.isFile) return@synchronized emptyMap()
         database {
-            rawQuery("SELECT summary FROM nights WHERE ended IS NOT NULL ORDER BY started DESC LIMIT 1", null).use {
-                if (!it.moveToFirst()) emptyMap() else decode(JSONObject(it.getString(0)))
+            rawQuery("SELECT summary,mismatch FROM nights WHERE ended IS NOT NULL ORDER BY started DESC LIMIT 1", null).use {
+                if (!it.moveToFirst()) emptyMap() else it.summary()
             }
         }
     }
@@ -177,7 +178,7 @@ class SleepStore(
             val row = rows.getJSONObject(index)
             SleepEpoch(row.getLong("startMs"), row.number("accMean"), row.number("accStd"),
                 row.number("accMax"), row.number("hr"), row.number("hrStd"), row.opt("worn") as? Boolean,
-                row.getInt("accCount"), row.getInt("hrCount"))
+                row.getInt("accCount"), row.getInt("hrCount"), row.number("rmssd5MinMs"))
         }
     }
 
@@ -190,11 +191,18 @@ class SleepStore(
         analysis.shouldStop(current.samples.epochs(nowMs), nowMs)
     }
 
+    // User feedback is stored separately so re-running a new model never overwrites it.
+    private fun Cursor.summary(): Map<String, Any?> {
+        val json = JSONObject(getString(0))
+        json.optJSONObject("recovery")?.put("mismatch", getInt(getColumnIndexOrThrow("mismatch")) != 0)
+        return decode(json)
+    }
+
     private fun SQLiteDatabase.recent(): List<Map<String, Any?>> = rawQuery(
-        "SELECT summary FROM nights WHERE ended IS NOT NULL AND analysis_version=? ORDER BY started DESC LIMIT 60",
+        "SELECT summary,mismatch FROM nights WHERE ended IS NOT NULL AND analysis_version=? ORDER BY started DESC LIMIT 60",
         arrayOf(ANALYSIS_VERSION.toString())
     ).use { cursor ->
-        buildList { while (cursor.moveToNext()) add(decode(JSONObject(cursor.getString(0)))) }
+        buildList { while (cursor.moveToNext()) add(cursor.summary()) }
     }
 
     /** Reprocess retained features after an upgrade, oldest first, without requiring the raw files. */
@@ -210,7 +218,7 @@ class SleepStore(
                 check(it.moveToFirst())
                 decode(JSONObject(it.getString(0))) to readEpochs(it.getBlob(1))
             }
-            val result = stats + analysis.analyze(epochs, previous)
+            val result = stats + withSleepRmssd(epochs, analysis.analyze(epochs, previous))
             val detail = result.filterKeys { it == "stages" || it == "confidence" }
             val summary = result - detail.keys
             execSQL("UPDATE nights SET summary=?, detail=?, analysis_version=?, revision=revision+1, synced=0 WHERE id=?",
@@ -232,9 +240,9 @@ class SleepStore(
         if (!dbFile.isFile) return@synchronized null
         database {
             analyzePending()
-            rawQuery("SELECT summary,detail FROM nights WHERE ended IS NOT NULL AND id=?", arrayOf(id)).use {
+            rawQuery("SELECT summary,detail,mismatch FROM nights WHERE ended IS NOT NULL AND id=?", arrayOf(id)).use {
                 if (!it.moveToFirst()) return@database null
-                decode(JSONObject(it.getString(0))) + decode(JSONObject(it.getString(1)))
+                it.summary() + decode(JSONObject(it.getString(1)))
             }
         }
     }
@@ -250,12 +258,20 @@ class SleepStore(
         if (!dbFile.isFile) return@synchronized null
         database {
             analyzePending()
-            rawQuery("SELECT summary,detail,epochs,revision FROM nights WHERE ended IS NOT NULL AND synced=0 " +
+            rawQuery("SELECT summary,detail,epochs,revision,mismatch FROM nights WHERE ended IS NOT NULL AND synced=0 " +
                 "ORDER BY started LIMIT 1", null).use {
                 if (!it.moveToFirst()) return@database null
-                decode(JSONObject(it.getString(0))) + decode(JSONObject(it.getString(1))) + mapOf(
+                it.summary() + decode(JSONObject(it.getString(1))) + mapOf(
                     "epochs" to readEpochs(it.getBlob(2)).map(SleepEpoch::toMap), "revision" to it.getInt(3))
             }
+        }
+    }
+
+    fun setMismatch(id: String, mismatch: Boolean): Unit = synchronized(sessions) {
+        database {
+            val value = if (mismatch) 1 else 0
+            execSQL("UPDATE nights SET mismatch=?, revision=revision+1, synced=0 " +
+                "WHERE id=? AND ended IS NOT NULL AND mismatch<>?", arrayOf<Any>(value, id, value))
         }
     }
 

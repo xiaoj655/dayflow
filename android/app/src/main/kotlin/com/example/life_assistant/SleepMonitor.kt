@@ -59,10 +59,10 @@ internal class SleepMonitor(context: Context, private val clock: () -> Long = Sy
 
     fun status(): Map<String, Any?> = mapOf(
         "enabled" to enabled, "startMinutes" to window.startMinutes, "endMinutes" to window.endMinutes,
-        "running" to (SleepMonitorService.current?.collecting == true),
+        "running" to (enabled && SleepMonitorService.current?.collecting == true),
         "persistent" to (enabled && persistent), "background" to background, "exact" to exact,
         "model" to Build.MODEL, "sdk" to Build.VERSION.SDK_INT, "error" to prefs.getString("error", null),
-        "registered" to (SleepMonitorService.current?.registered ?: emptyMap<String, Boolean>()),
+        "registered" to (SleepMonitorService.current?.registered?.takeIf { enabled } ?: emptyMap<String, Boolean>()),
     )
 
     fun configure(enable: Boolean, times: SleepWindow = window) {

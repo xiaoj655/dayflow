@@ -86,6 +86,82 @@ void main() {
     expect(find.text('监测已关闭'), findsOneWidget);
     expect(find.text('请先授予心率权限'), findsOneWidget);
   });
+  testWidgets(
+    'recovery feedback is optional, reversible and tied to a single night',
+    (tester) async {
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final flags = <bool>[];
+      final wake = DateTime.utc(2026, 11, 9).millisecondsSinceEpoch;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'history') {
+          return [
+            // A later failed attempt on the same wake date must not hide the main sleep.
+            {
+              'id': 'retry',
+              'endedAt': wake + 3600000,
+              'sleepSeconds': 0,
+              'valid': false,
+            },
+            for (final (i, hours) in [6, 8, 7].indexed)
+              {
+                'id': 'record-$i',
+                'wakeAt': wake - i * 86400000,
+                'sleepStart': wake - i * 86400000 - hours * 3600000 - 1200000,
+                'sleepSeconds': hours * 3600,
+                'awakeSeconds': 1200,
+                'nightHr': 61,
+                'valid': true,
+                'recovery': {
+                  'level': 'low',
+                  'baselineNights': 14,
+                  'flags': ['short', 'high_hr'],
+                  'hrDelta': 5,
+                  'awakeDeltaSeconds': -60,
+                  'sleepDeltaSeconds': -7200,
+                  'onsetDeltaMinutes': 54,
+                  'rmssdMs': 42.5,
+                  'rmssdWindows': 8,
+                },
+              },
+          ];
+        }
+        if (call.method == 'setMismatch') {
+          expect(call.arguments['id'], 'record-0');
+          flags.add(call.arguments['mismatch']);
+          return null;
+        }
+        return {'enabled': true};
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      await configure(tester, diameter: 192);
+      await reveal(tester, find.text('睡眠'));
+      await tester.tap(find.text('睡眠'));
+      await tester.pumpAndSettle();
+      expect(find.text('恢复偏低'), findsOneWidget);
+      expect(find.text('睡眠短 · 心率高'), findsOneWidget);
+      expect(flags, isEmpty);
+      await reveal(tester, find.textContaining('RMSSD 43 毫秒'));
+      await reveal(tester, find.text('心率 高5次/分'));
+      await reveal(tester, find.text('感觉与估计不符'));
+      await tester.tap(find.text('感觉与估计不符'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('已标记不符 · 撤销'));
+      await tester.pumpAndSettle();
+      expect(flags, [true, false]);
+      await reveal(tester, find.text('睡眠趋势'));
+      await tester.tap(find.text('睡眠趋势'));
+      await tester.pumpAndSettle();
+      expect(find.text('平均 7时00分'), findsOneWidget);
+      await reveal(tester, find.text('有效 3 / 7 晚'));
+      listController(tester).jumpTo(0);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('28 天'));
+      await tester.pumpAndSettle();
+      expect(find.text('平均 7时00分'), findsOneWidget);
+      await reveal(tester, find.text('有效 3 / 28 晚'));
+    },
+  );
+
   testWidgets('summary uses Shanghai wake date and excludes unknown windows', (
     tester,
   ) async {

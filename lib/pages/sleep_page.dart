@@ -5,10 +5,12 @@ import 'package:flutter/services.dart';
 
 import '../app_colors.dart';
 import '../models/task.dart' show chinaNow, dayKey;
+import '../widgets/app_clock.dart';
 import '../widgets/wear_controls.dart';
 import 'app_pages.dart';
 
 part 'sleep_stages.dart';
+part 'sleep_recovery.dart';
 
 const _sleep = MethodChannel('life_assistant/sleep');
 
@@ -30,6 +32,8 @@ class _SleepPageState extends State<SleepPage> with WidgetsBindingObserver {
   Timer? _timer;
   List<_Night> _nights = const [];
   String? _selected;
+  bool _historyLoaded = false;
+  bool _feedbackPending = false;
 
   bool get _enabled => _state?['enabled'] == true;
   int get _start => _state?['startMinutes'] ?? 1380;
@@ -69,15 +73,17 @@ class _SleepPageState extends State<SleepPage> with WidgetsBindingObserver {
       final oldStats = _state?['stats'] as Map?;
       final stats = state?['stats'] as Map?;
       final loadHistory =
-          _state == null ||
+          !_historyLoaded ||
           oldStats?['endedAt'] != stats?['endedAt'] ||
           (_state?['running'] == true && state?['running'] != true);
       _state = state;
       _error = state?['error'];
       if (loadHistory) {
+        _historyLoaded = false;
         final rows = await _sleep.invokeListMethod<Map>('history');
         if (!mounted || request != _request) return;
         _nights = [for (final row in rows ?? const <Map>[]) _Night(row)];
+        _historyLoaded = true;
         _selected = null;
       }
     } on PlatformException catch (error) {
@@ -95,6 +101,32 @@ class _SleepPageState extends State<SleepPage> with WidgetsBindingObserver {
           });
         }
       }
+    }
+  }
+
+  Future<void> _toggleMismatch(_Night night) async {
+    final next = night.recovery?['mismatch'] != true;
+    setState(() => _feedbackPending = true);
+    try {
+      await _sleep.invokeMethod<void>('setMismatch', {
+        'id': night.id,
+        'mismatch': next,
+      });
+      if (!mounted) return;
+      _nights = [
+        for (final item in _nights)
+          if (item.id == night.id)
+            _Night({
+              ...item.data,
+              'recovery': {...?item.recovery, 'mismatch': next},
+            })
+          else
+            item,
+      ];
+    } on PlatformException {
+      if (mounted) showNotice(context, '未保存，请重试');
+    } finally {
+      if (mounted) setState(() => _feedbackPending = false);
     }
   }
 
@@ -133,9 +165,10 @@ class _SleepPageState extends State<SleepPage> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final state = _state;
-    final running = state?['running'] == true;
+    final running = _enabled && state?['running'] == true;
     final night =
         _nights.where((n) => n.id == _selected).firstOrNull ??
+        _mainNights(_nights)[_nights.firstOrNull?.day] ??
         _nights.firstOrNull;
     return AppPage(
       key: ValueKey(night?.id),
@@ -146,6 +179,15 @@ class _SleepPageState extends State<SleepPage> with WidgetsBindingObserver {
         else ...[
           _Caption('${night.date} · 睡眠'),
           _NightSummary(night),
+          if (night.hasAssessment) ...[
+            _RecoveryDetails(night.recovery!),
+            TextButton(
+              onPressed: _feedbackPending ? null : () => _toggleMismatch(night),
+              child: Text(
+                night.recovery?['mismatch'] == true ? '已标记不符 · 撤销' : '感觉与估计不符',
+              ),
+            ),
+          ],
           if (night.onset != null && night.wake != null)
             OutlinedButton(
               onPressed: () async {
@@ -157,6 +199,16 @@ class _SleepPageState extends State<SleepPage> with WidgetsBindingObserver {
               },
               child: const Text('睡眠分期 · 实验'),
             ),
+          TextButton(
+            onPressed: () async {
+              await Navigator.push<void>(
+                context,
+                appRoute<void>(context, builder: (_) => _TrendPage(_nights)),
+              );
+              if (mounted) await _refresh();
+            },
+            child: const Text('睡眠趋势'),
+          ),
           if (_nights.length > 1)
             TextButton(
               onPressed: () async {
@@ -189,6 +241,7 @@ class _SleepPageState extends State<SleepPage> with WidgetsBindingObserver {
           const _Caption('自动监测'),
         ],
         if (state != null) ...[
+          if (state['pending'] == true) const _Caption('已保存在手表 · 等待同步'),
           _Panel([
             Text(
               running
@@ -355,11 +408,14 @@ class _Night {
   _Night(this.data);
   final Map data;
   String get id => data['id'];
-  String get date => dayKey(_shanghai(wake ?? data['endedAt'])).substring(5);
+  String get day => dayKey(_shanghai(wake ?? data['endedAt']));
+  String get date => day.substring(5);
   int? get onset => data['sleepStart'];
   int? get wake => data['wakeAt'];
   int get duration => data['sleepSeconds'];
   bool get valid => data['valid'] == true;
+  Map? get recovery => data['recovery'] as Map?;
+  bool get hasAssessment => valid && _levels.containsKey(recovery?['level']);
   String get label => onset == null ? '未识别' : _duration(duration);
   num? get heartRate => data['nightHr'];
 }
@@ -376,16 +432,36 @@ class _NightSummary extends StatelessWidget {
     }
     final awake = night.data['awakeSeconds'] as int;
     final unknown = (end - start) ~/ 1000 - night.duration - awake;
+    final recovery = night.recovery;
     return _Panel([
+      if (night.hasAssessment)
+        Text(
+          _levels[recovery!['level']]!,
+          textAlign: TextAlign.center,
+          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+        ),
       Text(
         night.label,
         textAlign: TextAlign.center,
         style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 25),
       ),
+      if (night.hasAssessment && (recovery!['flags'] as List).isNotEmpty)
+        _Caption(
+          (recovery['flags'] as List)
+              .map((value) => _flags[value])
+              .whereType<String>()
+              .join(' · '),
+        ),
       _Caption('${_time(start)} – ${_time(end)}'),
+      if (night.valid && recovery?['level'] == 'building')
+        _Caption('建立基线 · ${recovery?['baselineNights']} / 14 晚'),
       _Caption('夜醒 ${_duration(awake)}'),
       if (night.heartRate != null)
         _Caption('睡眠心率 ${night.heartRate!.round()} 次/分'),
+      if (recovery?['rmssdMs'] case final num value)
+        _Caption(
+          '逐搏 RMSSD ${value.round()} 毫秒\n实验估计 · ${recovery?['rmssdWindows']} 组',
+        ),
       if (unknown > 0) _Caption('未知 ${_duration(unknown)}'),
       if (!night.valid) const _Caption('记录不完整，时长仅供参考'),
     ]);

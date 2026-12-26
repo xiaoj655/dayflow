@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import re
 import ssl
+import statistics
 import sys
 import uuid
 
@@ -156,6 +157,114 @@ def sleep_sessions(cursor, day):
         for session in sessions:
             session['stage_windows'] = windows[session['id']]
     return sessions
+
+
+def main_nights(cursor, start, end):
+    """Use one valid main sleep per wake date, with an optional watch assessment."""
+    cursor.execute('''SELECT s.id, s.wake_date, s.sleep_start, s.wake_at, s.sleep_seconds,
+        s.awake_seconds, s.night_hr, r.level, r.baseline_nights, r.details
+        FROM la_sleep_sessions s LEFT JOIN la_sleep_recovery r ON r.session_id=s.id
+        WHERE s.valid=1 AND s.sleep_start IS NOT NULL AND s.wake_at IS NOT NULL
+          AND s.wake_date BETWEEN %s AND %s
+        ORDER BY s.wake_date, s.sleep_seconds DESC, s.started_at, s.id''', (start, end))
+    nights = {}
+    for row in cursor.fetchall():
+        nights.setdefault(row['wake_date'], row)
+    return nights
+
+
+def recovery(cursor, day):
+    night = main_nights(cursor, day, day).get(day)
+    if not night or night['level'] is None:
+        return None
+    return {'wake_date': day, 'session_id': night['id'], 'level': night['level'],
+            'baseline_nights': night['baseline_nights'], 'details': stored_json(night['details'], {})}
+
+
+def utc_midnight(day):
+    return datetime.combine(day, datetime.min.time(), CHINA).astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def focus_after_waking(cursor, start, end, nights):
+    cursor.execute('''SELECT started_at, actual_seconds, status FROM la_focus_sessions
+        WHERE kind='focus' AND actual_seconds>=180 AND started_at>=%s AND started_at<%s''',
+        (utc_midnight(start), utc_midnight(end + timedelta(days=1))))
+    totals = {}
+    for row in cursor.fetchall():
+        at = row['started_at']
+        day = at.replace(tzinfo=timezone.utc).astimezone(CHINA).date()
+        night = nights.get(day)
+        following = nights.get(day + timedelta(days=1))
+        if not night or at < night['wake_at'] or (following and at >= following['sleep_start']):
+            continue
+        entry = totals.setdefault(day, {'focus_seconds': 0, 'focus_count': 0, 'interrupted_count': 0})
+        entry['focus_seconds'] += row['actual_seconds']
+        entry['focus_count'] += 1
+        entry['interrupted_count'] += int(row['status'] == 'interrupted')
+    return totals
+
+
+def ranks(values):
+    """Assign tied observations their average rank for Spearman's rho."""
+    ordered = sorted(range(len(values)), key=values.__getitem__)
+    result = [0] * len(values)
+    left = 0
+    while left < len(values):
+        right = left + 1
+        while right < len(values) and values[ordered[right]] == values[ordered[left]]:
+            right += 1
+        for index in ordered[left:right]:
+            result[index] = (left + 1 + right) / 2
+        left = right
+    return result
+
+
+def spearman(rows, metric):
+    x = [row[metric] for row in rows]
+    y = [row['focus_seconds'] for row in rows]
+    if len(x) < 7 or len(set(x)) < 2 or len(set(y)) < 2:
+        return None
+    return round(statistics.correlation(ranks(x), ranks(y)), 4)
+
+
+def sleep_trends(cursor, start=None, end=None):
+    end = end or date.fromisoformat(today())
+    start = start or end - timedelta(days=27)
+    if start > end:
+        raise ValueError('The start date must not follow the end date')
+    # Include the following night to stop counting at its onset on the final day.
+    nights = main_nights(cursor, start, end + timedelta(days=1))
+    focus = focus_after_waking(cursor, start, end, nights)
+    days, missing_sleep, missing_focus = [], [], []
+    for offset in range((end - start).days + 1):
+        day = start + timedelta(days=offset)
+        night = nights.get(day)
+        entry = {'wake_date': day, 'sleep_seconds': None, 'onset_minutes': None,
+                 'awake_seconds': None, 'night_hr': None, 'recovery_level': None,
+                 'focus_seconds': None, 'focus_count': None, 'interrupted_count': None}
+        days.append(entry)
+        if not night:
+            missing_sleep.append(day)
+            continue
+        onset = night['sleep_start'].replace(tzinfo=timezone.utc).astimezone(CHINA)
+        entry.update(sleep_seconds=night['sleep_seconds'], awake_seconds=night['awake_seconds'],
+                     night_hr=night['night_hr'], recovery_level=night['level'],
+                     onset_minutes=(onset.hour * 60 + onset.minute + 720) % 1440 - 720)
+        if day in focus:
+            entry.update(focus[day])
+        else:
+            missing_focus.append(day)
+    paired = [row for row in days if row['focus_seconds'] is not None]
+    durations = [row['sleep_seconds'] for row in days if row['sleep_seconds'] is not None]
+    summary = {'valid_nights': len(durations), 'missing_sleep_dates': missing_sleep,
+               'mean_sleep_seconds': round(statistics.mean(durations)) if durations else None,
+               'missing_focus_dates': missing_focus, 'paired_days': len(paired),
+               'sleep_focus_spearman': spearman(paired, 'sleep_seconds'),
+               'onset_focus_spearman': spearman(paired, 'onset_minutes')}
+    for key in ('focus_seconds', 'focus_count', 'interrupted_count'):
+        summary[key] = sum(row[key] for row in paired) if paired else None
+    return {'start': start, 'end': end, 'summary': summary, 'days': days,
+            'note': '专注时长仅反映有记录的行为，不能代替精力自评。相关性不能证明因果关系。'}
 
 
 def connect():
@@ -340,6 +449,11 @@ def main():
     history = commands.add_parser('history'); history.add_argument('--limit', type=int, default=30)
     sleep = commands.add_parser('sleep', help='Read sleep sessions by Shanghai wake date')
     sleep.add_argument('--date', type=calendar_day, required=True, metavar='YYYY-MM-DD')
+    assessment = commands.add_parser('recovery', help='Read the main sleep recovery assessment')
+    assessment.add_argument('--date', type=calendar_day, required=True, metavar='YYYY-MM-DD')
+    trends = commands.add_parser('sleep-trends', help='Compare sleep and focus by Shanghai wake day')
+    trends.add_argument('--start', type=calendar_day, metavar='YYYY-MM-DD')
+    trends.add_argument('--end', type=calendar_day, metavar='YYYY-MM-DD')
     args = parser.parse_args()
     connection = connect()
     try:
@@ -353,6 +467,8 @@ def main():
             elif args.command == 'step': output = set_step_completed(cursor, args.id, args.step, not args.undo)
             elif args.command == 'work-history': output = work_tasks(cursor, completed=True)
             elif args.command == 'sleep': output = sleep_sessions(cursor, args.date)
+            elif args.command == 'recovery': output = recovery(cursor, args.date)
+            elif args.command == 'sleep-trends': output = sleep_trends(cursor, args.start, args.end)
             elif args.command == 'waiting':
                 cursor.execute("UPDATE la_task_days SET waiting=%s WHERE id=%s AND space='work' AND completed_at IS NULL", (not args.undo, args.id))
                 cursor.execute("SELECT id, waiting FROM la_task_days WHERE id=%s AND space='work' AND completed_at IS NULL", (args.id,))

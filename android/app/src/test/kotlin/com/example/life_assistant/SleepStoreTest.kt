@@ -162,6 +162,30 @@ class SleepStoreTest {
         assertNull(store().detail("unknown"))
     }
 
+    @Test fun feedbackSurvivesReanalysisAndAnEarlierUploadCannotAcknowledgeIt() {
+        fun feedback(night: Map<String, Any?>) = (night["recovery"] as Map<*, *>)["mismatch"]
+        store().start(start, 90)
+        store().finish(start + 60_000L, 89, "scheduled")
+        val original = store().pending()!!
+        val id = original["id"] as String
+        assertEquals(false, feedback(original))
+        store().setMismatch(id, true)
+        store().ack(id, original["revision"] as Int)
+        assertEquals(true, feedback(store().pending()!!))
+        SQLiteDatabase.openOrCreateDatabase(File(directory, "nights.db"), null).use {
+            it.execSQL("UPDATE nights SET analysis_version=0")
+        }
+        val updated = store().pending()!!
+        assertEquals(true, feedback(updated))
+        assertEquals(true, feedback(store().history().single()))
+        assertEquals(true, feedback(store().detail(id)!!))
+        store().ack(id, updated["revision"] as Int)
+        store().setMismatch(id, true)
+        assertFalse(store().hasPending())
+        store().setMismatch(id, false)
+        assertEquals(false, feedback(store().pending()!!))
+    }
+
     @Test fun firstAnalysisMigratesAnUnmodifiedCaptureOnlyDatabase() {
         directory.mkdirs()
         SQLiteDatabase.openOrCreateDatabase(File(directory, "nights.db"), null).use {
