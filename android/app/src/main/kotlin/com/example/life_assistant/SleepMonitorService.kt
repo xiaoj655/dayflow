@@ -45,7 +45,12 @@ internal class SleepSensors(context: Context) {
         return mapOf("sensors" to available, "sensorInfo" to info)
     }
 
-    fun register(listener: SensorEventListener) = selected.mapValues { (_, sensor) ->
+    val heartRate get() = selected["hr"]
+
+    // A continuous beat listener can keep the same optical hardware active between readings.
+    fun registerContinuous(listener: SensorEventListener) = selected.filterKeys {
+        it == "acc" || it == "offBody"
+    }.mapValues { (_, sensor) ->
         if (sensor == null) false else try {
             val periodUs = if (sensor.type == Sensor.TYPE_ACCELEROMETER) 100_000 else 1_000_000
             val latencyUs = if (sensor.fifoMaxEventCount > 0) 10_000_000 else 0
@@ -75,8 +80,9 @@ class SleepMonitorService : Service(), SensorEventListener {
     // Only the worker touches these fields and the registered sensors.
     private var session: SleepWindow.Bounds? = null
     private var nextCheck = 0L
-    @Volatile internal var registered: Map<String, Boolean> = emptyMap()
-        private set
+    @Volatile private var continuous: Map<String, Boolean> = emptyMap()
+    @Volatile private var heart: SleepHeartRate? = null
+    internal val registered get() = continuous + ("hr" to (heart?.listening == true))
     @Volatile internal var collecting = false
         private set
 
@@ -162,9 +168,17 @@ class SleepMonitorService : Service(), SensorEventListener {
             session = bounds
             monitor.setDeadline(bounds.end)
             store.start(now, battery())
-            registered = sensors.register(this)
-            if (registered["acc"] != true) return fail("加速度计不可用，无法监测睡眠")
-            monitor.error(if (registered["hr"] != true) "心率缺失，无法识别睡眠" else null)
+            continuous = sensors.registerContinuous(this)
+            if (continuous["acc"] != true) return fail("加速度计不可用，无法监测睡眠")
+            val sensor = sensors.heartRate
+            if (sensor == null) monitor.error("心率缺失，无法识别睡眠")
+            else {
+                heart = SleepHeartRate(this, sensor, io,
+                    inWindow = { System.currentTimeMillis() in bounds.start until bounds.end },
+                    registration = { monitor.error(if (it) null else "心率监听失败，将在下一分钟重试") },
+                    sample = ::onSensorChanged)
+                heart?.start()
+            }
             collecting = true
             nextCheck = now + 60_000L
         } catch (_: Exception) { fail("无法开始睡眠采集，请检查传感器与存储空间") }
@@ -174,7 +188,9 @@ class SleepMonitorService : Service(), SensorEventListener {
         val window = session ?: return
         collecting = false
         session = null
-        registered = emptyMap()
+        continuous = emptyMap()
+        heart?.stop()
+        heart = null
         try {
             sensors.unregister(this)
             store.finish(minOf(System.currentTimeMillis(), window.end), battery(), reason)
@@ -205,7 +221,9 @@ class SleepMonitorService : Service(), SensorEventListener {
             return
         }
         try {
-            store.sample(event.sensor.type, event.timestamp, SystemClock.elapsedRealtimeNanos(), event.accuracy, event.values)
+            val received = SystemClock.elapsedRealtimeNanos()
+            heart?.checkDue(received)
+            store.sample(event.sensor.type, event.timestamp, received, event.accuracy, event.values)
             if (now >= nextCheck) {
                 nextCheck = now + 60_000L
                 if (store.shouldStop(now)) completed("awake")

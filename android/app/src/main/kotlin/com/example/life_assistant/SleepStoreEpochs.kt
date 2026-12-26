@@ -81,7 +81,7 @@ internal class SleepStoreEpochs(val startMs: Long) {
             Sensor.TYPE_HEART_RATE -> {
                 if (accuracy == SensorManager.SENSOR_STATUS_NO_CONTACT) bucket.lostContact = true
                 bucket.hrTime = ms
-                bucket.lastHr = if (accuracy > SensorManager.SENSOR_STATUS_UNRELIABLE && x.isFinite() && x > 0) {
+                bucket.lastHr = if (validHeartRate(accuracy, x)) {
                     x.toDouble().also(bucket.hr::add)
                 } else null
             }
